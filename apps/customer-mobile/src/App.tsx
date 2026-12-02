@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Platform,
   SafeAreaView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -732,7 +734,12 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: C.bgCanvas },
+  container: {
+    flex: 1,
+    backgroundColor: C.bgCanvas,
+    paddingTop: Platform.OS === 'android' ? Math.max(RNStatusBar.currentHeight ?? 32, 32) : 0,
+    paddingBottom: Platform.OS === 'android' ? 12 : 0,
+  },
   bottomNav: {
     position: 'absolute',
     bottom: 0,

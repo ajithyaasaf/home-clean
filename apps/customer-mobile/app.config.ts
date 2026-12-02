@@ -15,6 +15,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     orientation: 'portrait',
     userInterfaceStyle: 'light',
     scheme: 'homeclean',
+    icon: './assets/icon.png',
+    splash: {
+      image: './assets/splash-icon.png',
+      resizeMode: 'contain',
+      backgroundColor: '#0484C3',
+    },
     runtimeVersion: {
       policy: 'appVersion',
     },
@@ -37,6 +43,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
     android: {
       package: 'com.godivatech.homeclean',
+      adaptiveIcon: {
+        foregroundImage: './assets/icon.png',
+        backgroundColor: '#0484C3',
+      },
       config: {
         googleMaps: {
           apiKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY,
