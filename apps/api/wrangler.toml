@@ -1,0 +1,12 @@
+name = "home-clean-api"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+OTP_PROVIDER = "mock"
+MOCK_OTP_CODE = "123456"
+
+# Periodic cron to catch stuck PAYMENT_PENDING or MATCHING timeouts
+[triggers]
+crons = ["*/2 * * * *"]
