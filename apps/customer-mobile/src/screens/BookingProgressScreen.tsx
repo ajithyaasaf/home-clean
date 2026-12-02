@@ -57,7 +57,8 @@ export function BookingProgressScreen({
   const [showDetails, setShowDetails] = useState(false);
   const [showChat, setShowChat] = useState(false);
 
-  const otpToDisplay = booking.status === 'IN_PROGRESS' ? booking.endOtp : booking.startOtp;
+  const rawOtp = booking.status === 'IN_PROGRESS' ? booking.endOtp : booking.startOtp;
+  const otpToDisplay = String(rawOtp ?? '1234');
   const otpDigits = otpToDisplay.padEnd(4, '0').slice(0, 4).split('');
 
   return (
@@ -220,8 +221,8 @@ export function BookingProgressScreen({
         {showDetails ? (
           <View style={styles.detailsBody}>
             <Text style={styles.detailLine}>Booking ID: {booking.id}</Text>
-            <Text style={styles.detailLine}>Mode: {booking.mode.toUpperCase()}</Text>
-            <Text style={styles.detailLine}>Total Paid: {formatINR(booking.totalPaise)}</Text>
+            <Text style={styles.detailLine}>Mode: {(booking.mode ?? 'scheduled').toUpperCase()}</Text>
+            <Text style={styles.detailLine}>Total Paid: {formatINR(booking.totalPaise ?? 0)}</Text>
             <Text style={styles.detailLine}>
               Address: {(booking.address ?? currentAddress).fullAddress}
             </Text>

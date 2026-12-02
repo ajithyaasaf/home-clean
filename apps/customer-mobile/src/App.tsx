@@ -92,7 +92,51 @@ const DEFAULT_SERVICES: ServiceItem[] = [
   },
 ];
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message ?? 'Unexpected error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <SafeAreaView style={styles.container}>
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+            <Text style={{ fontSize: 18, fontWeight: '800', color: C.textPrimary, marginBottom: 8 }}>
+              Something went wrong
+            </Text>
+            <Text style={{ fontSize: 13, color: C.textSecondary, textAlign: 'center', marginBottom: 16 }}>
+              {this.state.message}
+            </Text>
+            <TouchableOpacity
+              onPress={() => this.setState({ hasError: false, message: '' })}
+              style={{ backgroundColor: C.brandPrimary, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Reload Screen</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppInner />
+    </AppErrorBoundary>
+  );
+}
+
+function AppInner() {
   // Auth state (Guest-first browsing; OTP modal opens when confirming booking or signing in)
   const [token, setToken] = useState<string | null>(null);
   const [phone, setPhone] = useState('9840099999');
@@ -168,14 +212,20 @@ export default function App() {
       fetch(`${API_BASE}/v1/bookings/${activeBooking.id}/live`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-        .then((r) => r.json())
+        .then(async (r) => {
+          if (!r.ok) return null;
+          return r.json();
+        })
         .then(
-          (d: {
-            booking?: ActiveBooking;
-            partnerLocation?: { lat: number; lng: number };
-            eta?: { durationMinutes: number };
-          }) => {
-            if (d.booking) setActiveBooking(d.booking);
+          (
+            d: {
+              booking?: ActiveBooking;
+              partnerLocation?: { lat: number; lng: number };
+              eta?: { durationMinutes: number };
+            } | null
+          ) => {
+            if (!d) return;
+            if (d.booking && d.booking.id) setActiveBooking(d.booking);
             if (d.partnerLocation) setProCoords(d.partnerLocation);
             if (d.eta) setLiveEtaMin(d.eta.durationMinutes);
           }
@@ -185,9 +235,12 @@ export default function App() {
       fetch(`${API_BASE}/v1/bookings/${activeBooking.id}/messages`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-        .then((r) => r.json())
-        .then((d: { messages?: ChatMessage[] }) => {
-          if (d.messages) setMessages(d.messages);
+        .then(async (r) => {
+          if (!r.ok) return null;
+          return r.json();
+        })
+        .then((d: { messages?: ChatMessage[] } | null) => {
+          if (d?.messages) setMessages(d.messages);
         })
         .catch(() => {});
     };
