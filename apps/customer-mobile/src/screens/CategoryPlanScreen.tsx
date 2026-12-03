@@ -75,54 +75,62 @@ export function CategoryPlanScreen({
           </View>
         </View>
 
-        {/* Choose a Plan */}
+        {/* Choose a Plan — 2-Column Grid */}
         <Text style={styles.sectionTitle}>Choose a Plan</Text>
 
-        {orderedServices.map((svc) => {
-          const qty = cart[svc.id] ?? 0;
-          const { image, bgColor } = getServiceImage(svc);
-          return (
-            <View key={svc.id} style={styles.planCard}>
-              <View style={[styles.planThumbBox, { backgroundColor: bgColor }]}>
-                <Image source={image} style={styles.planThumb} resizeMode="contain" />
-              </View>
+        <View style={styles.planGrid}>
+          {orderedServices.map((svc) => {
+            const qty = cart[svc.id] ?? 0;
+            const { image, bgColor } = getServiceImage(svc);
+            const selected = qty > 0;
+            return (
+              <View
+                key={svc.id}
+                style={[styles.planCard, selected && styles.planCardSelected]}
+              >
+                <View>
+                  <View style={[styles.planThumbBox, { backgroundColor: bgColor }]}>
+                    <Image source={image} style={styles.planThumb} resizeMode="contain" />
+                    <View style={styles.durationPill}>
+                      <Ionicons name="time-outline" size={11} color={C.brandPrimary} />
+                      <Text style={styles.durationText}>{svc.estDurationMin}m</Text>
+                    </View>
+                  </View>
 
-              <View style={styles.planBody}>
-                <Text style={styles.planName}>{svc.name}</Text>
-                <Text style={styles.planDesc} numberOfLines={2}>
-                  {svc.description}
-                </Text>
-                <View style={styles.durationRow}>
-                  <Ionicons name="time-outline" size={13} color={C.brandPrimary} />
-                  <Text style={styles.durationText}>{svc.estDurationMin} min</Text>
+                  <Text style={styles.planName} numberOfLines={2}>
+                    {svc.name}
+                  </Text>
+                  <Text style={styles.planDesc} numberOfLines={2}>
+                    {svc.description}
+                  </Text>
+                </View>
+
+                <View style={styles.planFooter}>
+                  <Text style={styles.planPrice}>{formatINR(svc.basePricePaise)}</Text>
+                  {qty === 0 ? (
+                    <TouchableOpacity
+                      style={styles.addBtn}
+                      onPress={() => onUpdateQty(svc.id, 1)}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.addBtnText}>Add</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <View style={styles.stepper}>
+                      <TouchableOpacity style={styles.stepBtn} onPress={() => onUpdateQty(svc.id, -1)}>
+                        <Ionicons name="remove" size={13} color={C.brandPrimary} />
+                      </TouchableOpacity>
+                      <Text style={styles.stepVal}>{qty}</Text>
+                      <TouchableOpacity style={styles.stepBtn} onPress={() => onUpdateQty(svc.id, 1)}>
+                        <Ionicons name="add" size={13} color={C.brandPrimary} />
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
               </View>
-
-              <View style={styles.planActionCol}>
-                <Text style={styles.planPrice}>{formatINR(svc.basePricePaise)}</Text>
-                {qty === 0 ? (
-                  <TouchableOpacity
-                    style={styles.addBtn}
-                    onPress={() => onUpdateQty(svc.id, 1)}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.addBtnText}>Add</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <View style={styles.stepper}>
-                    <TouchableOpacity style={styles.stepBtn} onPress={() => onUpdateQty(svc.id, -1)}>
-                      <Ionicons name="remove" size={14} color={C.brandPrimary} />
-                    </TouchableOpacity>
-                    <Text style={styles.stepVal}>{qty}</Text>
-                    <TouchableOpacity style={styles.stepBtn} onPress={() => onUpdateQty(svc.id, 1)}>
-                      <Ionicons name="add" size={14} color={C.brandPrimary} />
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
-            </View>
-          );
-        })}
+            );
+          })}
+        </View>
 
         {/* Included & Excluded Scope Accordion (Pronto best practice) */}
         <TouchableOpacity
@@ -224,54 +232,85 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
   },
   trustChipText: { fontSize: 11, fontWeight: '700', color: C.textPrimary },
-  sectionTitle: { fontSize: 17, fontWeight: '800', color: C.textPrimary, marginBottom: 10 },
-  planCard: {
+  sectionTitle: { fontSize: 17, fontWeight: '800', color: C.textPrimary, marginBottom: 12 },
+  planGrid: {
     flexDirection: 'row',
-    alignItems: 'center',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  planCard: {
+    width: '48.3%',
     backgroundColor: C.bgCanvas,
     borderWidth: 1,
     borderColor: C.border,
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 10,
-    gap: 12,
+    borderRadius: 16,
+    padding: 10,
+    marginBottom: 12,
+    justifyContent: 'space-between',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
+    elevation: 1,
+  },
+  planCardSelected: {
+    borderColor: C.brandPrimary,
+    backgroundColor: '#F0F9FF',
   },
   planThumbBox: {
-    width: 58,
-    height: 58,
+    width: '100%',
+    height: 82,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 4,
+    marginBottom: 8,
+    position: 'relative',
   },
-  planThumb: { width: 48, height: 48 },
-  planBody: { flex: 1 },
-  planName: { fontSize: 15, fontWeight: '700', color: C.textPrimary },
-  planDesc: { fontSize: 12, color: C.textSecondary, marginTop: 2, lineHeight: 16 },
-  durationRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 5 },
-  durationText: { fontSize: 11, fontWeight: '700', color: C.brandPrimary },
-  planActionCol: { alignItems: 'flex-end', gap: 6 },
+  planThumb: { width: 54, height: 54 },
+  durationPill: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  durationText: { fontSize: 10, fontWeight: '700', color: C.brandPrimary },
+  planName: { fontSize: 14, fontWeight: '800', color: C.textPrimary, lineHeight: 18 },
+  planDesc: { fontSize: 11.5, color: C.textSecondary, marginTop: 3, lineHeight: 15 },
+  planFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(15, 23, 42, 0.06)',
+  },
   planPrice: { fontSize: 15, fontWeight: '800', color: C.textPrimary },
   addBtn: {
     backgroundColor: C.brandPrimary,
-    paddingHorizontal: 16,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
     borderRadius: 8,
   },
-  addBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  addBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 12 },
   stepper: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderColor: C.brandPrimary,
-    backgroundColor: C.brandPrimarySoft,
+    backgroundColor: '#FFFFFF',
     borderRadius: 8,
     paddingHorizontal: 4,
     paddingVertical: 3,
-    gap: 8,
+    gap: 6,
   },
-  stepBtn: { padding: 3 },
-  stepVal: { fontSize: 13, fontWeight: '800', color: C.brandPrimary },
+  stepBtn: { padding: 2 },
+  stepVal: { fontSize: 12, fontWeight: '800', color: C.brandPrimary },
   scopeHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
