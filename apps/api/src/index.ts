@@ -468,6 +468,12 @@ export function createApp(explicitStore?: PlatformStore) {
     return c.json({ booking });
   });
 
+  app.post('/v1/admin/bookings/:id/cancel', async (c) => {
+    const store = getStore(c);
+    const booking = await store.transitionBooking(c.req.param('id'), 'CANCELLED', 'admin', 'usr_admin_1');
+    return c.json({ booking });
+  });
+
   app.patch('/v1/admin/sos/:id/resolve', async (c) => {
     const store = getStore(c);
     const alert = await store.resolveSosAlert(c.req.param('id'));
