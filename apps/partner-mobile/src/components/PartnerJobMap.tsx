@@ -1,5 +1,6 @@
 import React from 'react';
 import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from './AppIcon';
 import { designTokens } from '@home-clean/shared';
 
 const C = designTokens.colors;
@@ -23,91 +24,129 @@ export function PartnerJobMap({ address, customerName }: PartnerJobMapProps) {
   }
 
   return (
-    <View style={styles.mapContainer}>
-      <View style={[styles.road, styles.roadH]} />
-      <View style={[styles.road, styles.roadV]} />
-
-      <View style={styles.pinWrap}>
-        <View style={styles.pinDot}>
-          <Text style={styles.pinIcon}>📍</Text>
-        </View>
-        <Text style={styles.pinLabel}>{customerName}</Text>
-      </View>
-
-      <View style={styles.footerBar}>
+    <View style={styles.wrapper}>
+      <View style={styles.headerRow}>
+        <Text style={styles.destLabel}>CUSTOMER DESTINATION</Text>
         <Text style={styles.coordsText}>
-          {lat.toFixed(4)}, {lng.toFixed(4)}
+          {lat.toFixed(4)}°N, {lng.toFixed(4)}°E
         </Text>
-        <TouchableOpacity style={styles.navBtn} onPress={openDirections} activeOpacity={0.85}>
-          <Text style={styles.navBtnText}>Navigate in Maps</Text>
-        </TouchableOpacity>
       </View>
+
+      <View style={styles.mapCanvas}>
+        {/* Stylized neighborhood map tiles */}
+        <View style={[styles.parkPatch, { top: 8, left: 10, width: 68, height: 34 }]} />
+        <View style={[styles.parkPatch, { bottom: 10, right: 14, width: 82, height: 36 }]} />
+        <View style={[styles.road, styles.roadH]} />
+        <View style={[styles.road, styles.roadV]} />
+
+        <View style={styles.pinWrap}>
+          <Ionicons name="location" size={28} color="#E11D48" />
+          <View style={styles.pinPill}>
+            <Text style={styles.pinLabel}>{customerName}</Text>
+          </View>
+        </View>
+      </View>
+
+      <TouchableOpacity style={styles.navBtn} onPress={openDirections} activeOpacity={0.85}>
+        <Ionicons name="location-outline" size={16} color={C.brandPrimary} />
+        <Text style={styles.navBtnText}>Open Google Maps, Turn by Turn</Text>
+      </TouchableOpacity>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  mapContainer: {
-    height: 150,
-    borderRadius: 12,
-    overflow: 'hidden',
+  wrapper: {
+    marginTop: 12,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: C.border,
-    marginTop: 12,
-    backgroundColor: '#EEF4F8',
-    position: 'relative',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: C.bgSurface,
+    padding: 10,
+    gap: 8,
   },
-  road: { position: 'absolute', backgroundColor: '#FFFFFF' },
-  roadH: { top: '46%', left: -10, right: -10, height: 12, transform: [{ rotate: '-3deg' }] },
-  roadV: { top: -10, bottom: -10, left: '36%', width: 12, transform: [{ rotate: '6deg' }] },
-  pinWrap: { alignItems: 'center', marginBottom: 22 },
-  pinDot: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: C.brandPrimary,
-    borderWidth: 3,
-    borderColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 3,
-  },
-  pinIcon: { fontSize: 15 },
-  pinLabel: {
-    marginTop: 4,
-    fontSize: 11,
-    fontWeight: '800',
-    color: C.textPrimary,
-    backgroundColor: 'rgba(255,255,255,0.92)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
-  },
-  footerBar: {
-    position: 'absolute',
-    bottom: 8,
-    left: 10,
-    right: 10,
+  headerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  destLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: C.brandPrimary,
+    letterSpacing: 0.4,
   },
   coordsText: {
     fontSize: 10,
     fontWeight: '700',
     color: C.textSecondary,
-    backgroundColor: 'rgba(255,255,255,0.9)',
+  },
+  mapCanvas: {
+    height: 112,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: '#E6F0EC',
+    position: 'relative',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#DCE8E2',
+  },
+  parkPatch: {
+    position: 'absolute',
+    borderRadius: 8,
+    backgroundColor: '#D1FAE5',
+    opacity: 0.75,
+  },
+  road: {
+    position: 'absolute',
+    backgroundColor: '#FFFFFF',
+  },
+  roadH: {
+    top: '52%',
+    left: -12,
+    right: -12,
+    height: 10,
+    transform: [{ rotate: '-2deg' }],
+  },
+  roadV: {
+    top: -12,
+    bottom: -12,
+    left: '34%',
+    width: 10,
+    transform: [{ rotate: '6deg' }],
+  },
+  pinWrap: {
+    alignItems: 'center',
+  },
+  pinPill: {
+    marginTop: 1,
+    backgroundColor: 'rgba(255,255,255,0.95)',
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 2,
     borderRadius: 6,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  pinLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: C.textPrimary,
   },
   navBtn: {
-    backgroundColor: C.brandPrimary,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: C.bgCanvas,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    paddingVertical: 9,
   },
-  navBtnText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  navBtnText: {
+    color: C.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Linking,
+  Image,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -12,11 +12,18 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from './components/AppIcon';
 import { PartnerJobMap } from './components/PartnerJobMap';
 import { designTokens, formatINR } from '@home-clean/shared';
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8787';
 const C = designTokens.colors;
+
+const PARTNER_IMAGES = {
+  signinKit: require('../assets/partner-signin-kit.png') as number,
+  earningsCoins: require('../assets/partner-earnings-coins.png') as number,
+  noJobs: require('../assets/partner-no-jobs.png') as number,
+};
 
 interface PartnerBooking {
   id: string;
@@ -52,18 +59,14 @@ class PartnerErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <SafeAreaView style={styles.safeArea}>
-          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
-            <Text style={{ fontSize: 18, fontWeight: '800', color: C.textPrimary, marginBottom: 8 }}>
-              Something went wrong
-            </Text>
-            <Text style={{ fontSize: 13, color: C.textSecondary, textAlign: 'center', marginBottom: 16 }}>
-              {this.state.message}
-            </Text>
+          <View style={styles.errorCenter}>
+            <Text style={styles.errorTitle}>Something went wrong</Text>
+            <Text style={styles.errorSub}>{this.state.message}</Text>
             <TouchableOpacity
               onPress={() => this.setState({ hasError: false, message: '' })}
-              style={{ backgroundColor: C.brandPrimary, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 }}
+              style={styles.reloadBtn}
             >
-              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Reload Screen</Text>
+              <Text style={styles.reloadBtnText}>Reload Screen</Text>
             </TouchableOpacity>
           </View>
         </SafeAreaView>
@@ -82,12 +85,14 @@ function PartnerAppInner() {
   const [bookings, setBookings] = useState<PartnerBooking[]>([]);
   const [jobOtpInput, setJobOtpInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
 
   async function fetchMyJobs(authToken: string) {
     try {
       const res = await fetch(`${API_BASE}/v1/bookings`, {
         headers: { Authorization: `Bearer ${authToken}` },
       });
+      if (!res.ok) return;
       const json = (await res.json()) as { bookings?: PartnerBooking[] };
       if (json.bookings) setBookings(json.bookings);
     } catch {
@@ -96,7 +101,10 @@ function PartnerAppInner() {
   }
 
   useEffect(() => {
-    if (token) void fetchMyJobs(token);
+    if (!token) return;
+    void fetchMyJobs(token);
+    const timer = setInterval(() => void fetchMyJobs(token), 5000);
+    return () => clearInterval(timer);
   }, [token]);
 
   const completedStats = useMemo(() => {
@@ -146,7 +154,8 @@ function PartnerAppInner() {
     bookingId: string,
     action: 'en-route' | 'arrive' | 'start' | 'complete' | 'decline'
   ) {
-    if (!token) return;
+    if (!token || busyAction) return;
+    setBusyAction(true);
     setStatusMessage(null);
     try {
       const needsOtp = action === 'start' || action === 'complete';
@@ -158,15 +167,23 @@ function PartnerAppInner() {
         },
         body: needsOtp ? JSON.stringify({ otp: jobOtpInput }) : undefined,
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { booking?: PartnerBooking; error?: string };
       if (!res.ok) {
         setStatusMessage(json.error ?? 'Action failed');
+        await fetchMyJobs(token);
         return;
+      }
+      if (json.booking) {
+        setBookings((prev) =>
+          prev.map((b) => (b.id === bookingId ? json.booking! : b))
+        );
       }
       setJobOtpInput('');
       await fetchMyJobs(token);
     } catch {
       setStatusMessage('Synced offline action locally');
+    } finally {
+      setBusyAction(false);
     }
   }
 
@@ -187,19 +204,65 @@ function PartnerAppInner() {
     }
   }
 
+  // ---------------- PRO SIGN IN SCREEN (Matches Bottom-Right Mockup) ----------------
   if (!token) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar style="dark" />
-        <View style={styles.authBox}>
-          <Text style={styles.brand}>HomeClean Partner</Text>
-          <Text style={styles.heading}>Pro Sign In</Text>
-          <View style={styles.card}>
-            <Text style={styles.label}>Partner Phone</Text>
-            <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
-            <Text style={[styles.label, { marginTop: 12 }]}>Dev OTP (123456)</Text>
-            <TextInput style={styles.input} value={otp} onChangeText={setOtp} keyboardType="number-pad" />
-            <TouchableOpacity style={styles.bigBtn} onPress={() => void handlePartnerLogin()}>
+        <View style={styles.signinShell}>
+          <View style={styles.signinAccentBlob} />
+
+          <View style={styles.signinHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.brand}>HOMECLEAN PARTNER</Text>
+              <Text style={styles.signinHeading}>Pro Sign In</Text>
+            </View>
+            <Image
+              source={PARTNER_IMAGES.signinKit}
+              style={styles.signinKitImg}
+              resizeMode="contain"
+            />
+          </View>
+
+          <View style={styles.signinCard}>
+            <View style={styles.inputRow}>
+              <View style={styles.inputIconBox}>
+                <Ionicons name="call-outline" size={18} color={C.brandPrimary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.label}>PARTNER PHONE</Text>
+                <TextInput
+                  style={styles.input}
+                  value={phone}
+                  onChangeText={setPhone}
+                  keyboardType="phone-pad"
+                  placeholder="9840011111"
+                />
+              </View>
+            </View>
+
+            <View style={[styles.inputRow, { marginTop: 14 }]}>
+              <View style={styles.inputIconBox}>
+                <Ionicons name="keypad-outline" size={18} color={C.brandPrimary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.label}>DEV OTP (123456)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={otp}
+                  onChangeText={setOtp}
+                  keyboardType="number-pad"
+                  placeholder="123456"
+                />
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={styles.bigBtn}
+              onPress={() => void handlePartnerLogin()}
+              activeOpacity={0.88}
+            >
+              <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
               <Text style={styles.bigBtnText}>Start Shift</Text>
             </TouchableOpacity>
           </View>
@@ -211,34 +274,43 @@ function PartnerAppInner() {
   const activeJob = bookings.find(
     (b) => b.status !== 'COMPLETED' && b.status !== 'RATED' && b.status !== 'CANCELLED'
   );
+  const activeTabLabel = activeJob?.status === 'EN_ROUTE' ? 'En Route' : 'Active Job';
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        {/* Top Header */}
         <View style={styles.topRow}>
           <View>
-            <Text style={styles.brand}>Velachery Hub</Text>
+            <Text style={styles.brand}>VELACHERY HUB</Text>
             <Text style={styles.heading}>{isOnline ? 'Online & Ready' : 'Offline'}</Text>
           </View>
           <TouchableOpacity
             style={[styles.shiftPill, isOnline ? styles.shiftOnline : styles.shiftOffline]}
             onPress={() => void toggleShift()}
+            activeOpacity={0.85}
           >
+            <View style={styles.dutyDot} />
             <Text style={styles.shiftPillText}>{isOnline ? 'ON DUTY' : 'GO ONLINE'}</Text>
           </TouchableOpacity>
         </View>
 
+        {/* Segmented Tab Switch */}
         <View style={styles.tabRow}>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'active' && styles.tabBtnActive]}
             onPress={() => setTab('active')}
+            activeOpacity={0.85}
           >
-            <Text style={[styles.tabText, tab === 'active' && styles.tabTextActive]}>Active Job</Text>
+            <Text style={[styles.tabText, tab === 'active' && styles.tabTextActive]}>
+              {activeTabLabel}
+            </Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'earnings' && styles.tabBtnActive]}
             onPress={() => setTab('earnings')}
+            activeOpacity={0.85}
           >
             <Text style={[styles.tabText, tab === 'earnings' && styles.tabTextActive]}>
               Earnings ({formatINR(completedStats.totalPaise)})
@@ -246,8 +318,10 @@ function PartnerAppInner() {
           </TouchableOpacity>
         </View>
 
+        {/* Status / Error Alert Banner */}
         {statusMessage ? (
           <View style={styles.alertBox}>
+            <Ionicons name="alert-circle" size={16} color={C.danger} />
             <Text style={styles.alertText}>{statusMessage}</Text>
           </View>
         ) : null}
@@ -256,14 +330,25 @@ function PartnerAppInner() {
           activeJob ? (
             <View style={styles.card}>
               <View style={styles.jobHeader}>
-                <Text style={styles.statusBadge}>{activeJob.status}</Text>
-                <Text style={styles.payoutText}>Earn {formatINR(activeJob.partnerPayoutPaise)}</Text>
+                <View style={styles.statusBadgePill}>
+                  <Text style={styles.statusBadge}>{activeJob.status}</Text>
+                </View>
+                <Text style={styles.payoutText}>
+                  Earn {formatINR(activeJob.partnerPayoutPaise)}
+                </Text>
               </View>
 
               <Text style={styles.customerName}>{activeJob.customerName}</Text>
-              <Text style={styles.addressText}>{activeJob.address.fullAddress}</Text>
+              <View style={styles.addressRow}>
+                <Ionicons name="location" size={15} color={C.brandPrimary} style={{ marginTop: 2 }} />
+                <Text style={styles.addressText}>{activeJob.address.fullAddress}</Text>
+              </View>
+
               {activeJob.address.apartmentGateNote ? (
-                <Text style={styles.gateNote}>Note: {activeJob.address.apartmentGateNote}</Text>
+                <View style={styles.gateBanner}>
+                  <Ionicons name="shield-checkmark" size={15} color="#B45309" />
+                  <Text style={styles.gateNote}>Note: {activeJob.address.apartmentGateNote}</Text>
+                </View>
               ) : null}
 
               <PartnerJobMap
@@ -273,24 +358,35 @@ function PartnerAppInner() {
 
               <View style={styles.taskList}>
                 {activeJob.items.map((item, idx) => (
-                  <Text key={idx} style={styles.taskRow}>
-                    • {item.serviceName} ×{item.quantity}
-                  </Text>
+                  <View key={idx} style={styles.taskItemRow}>
+                    <Ionicons name="sparkles" size={16} color={C.instantAccent} />
+                    <Text style={styles.taskRow}>
+                      {item.serviceName} ×{item.quantity}
+                    </Text>
+                  </View>
                 ))}
               </View>
 
               {activeJob.status === 'ASSIGNED' && (
                 <View style={{ gap: 10 }}>
                   <TouchableOpacity
-                    style={styles.bigBtn}
+                    style={[styles.bigBtn, busyAction && { opacity: 0.7 }]}
                     onPress={() => void runJobAction(activeJob.id, 'en-route')}
+                    disabled={busyAction}
+                    activeOpacity={0.85}
                   >
-                    <Text style={styles.bigBtnText}>Start Travel to Home</Text>
+                    <Ionicons name="paper-plane-outline" size={17} color="#FFFFFF" />
+                    <Text style={styles.bigBtnText}>
+                      {busyAction ? 'Updating...' : 'Start Travel to Home'}
+                    </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.declineBtn}
                     onPress={() => void runJobAction(activeJob.id, 'decline')}
+                    disabled={busyAction}
+                    activeOpacity={0.8}
                   >
+                    <Ionicons name="refresh-outline" size={15} color={C.textSecondary} />
                     <Text style={styles.declineText}>Cannot Take Job (Reassign)</Text>
                   </TouchableOpacity>
                 </View>
@@ -298,17 +394,24 @@ function PartnerAppInner() {
 
               {activeJob.status === 'EN_ROUTE' && (
                 <TouchableOpacity
-                  style={styles.bigBtn}
+                  style={[styles.bigBtn, busyAction && { opacity: 0.7 }]}
                   onPress={() => void runJobAction(activeJob.id, 'arrive')}
+                  disabled={busyAction}
+                  activeOpacity={0.85}
                 >
-                  <Text style={styles.bigBtnText}>I Have Arrived</Text>
+                  <Ionicons name="checkmark-circle-outline" size={18} color="#FFFFFF" />
+                  <Text style={styles.bigBtnText}>
+                    {busyAction ? 'Updating...' : 'I Have Arrived'}
+                  </Text>
                 </TouchableOpacity>
               )}
 
               {(activeJob.status === 'ARRIVED' || activeJob.status === 'IN_PROGRESS') && (
                 <View style={{ marginTop: 14 }}>
                   <Text style={styles.label}>
-                    {activeJob.status === 'ARRIVED' ? 'Enter 4-digit Start OTP' : 'Enter 4-digit Finish OTP'}
+                    {activeJob.status === 'ARRIVED'
+                      ? 'ENTER 4-DIGIT START OTP'
+                      : 'ENTER 4-DIGIT FINISH OTP'}
                   </Text>
                   <TextInput
                     style={styles.otpInput}
@@ -319,44 +422,71 @@ function PartnerAppInner() {
                     placeholder="0000"
                   />
                   <TouchableOpacity
-                    style={styles.bigBtn}
+                    style={[styles.bigBtn, busyAction && { opacity: 0.7 }]}
                     onPress={() =>
                       void runJobAction(
                         activeJob.id,
                         activeJob.status === 'ARRIVED' ? 'start' : 'complete'
                       )
                     }
+                    disabled={busyAction}
+                    activeOpacity={0.85}
                   >
+                    <Ionicons
+                      name={activeJob.status === 'ARRIVED' ? 'play-circle-outline' : 'checkmark-done-outline'}
+                      size={18}
+                      color="#FFFFFF"
+                    />
                     <Text style={styles.bigBtnText}>
-                      {activeJob.status === 'ARRIVED' ? 'Verify & Start Cleaning' : 'Verify & Finish Job'}
+                      {busyAction
+                        ? 'Verifying...'
+                        : activeJob.status === 'ARRIVED'
+                          ? 'Verify OTP & Start Job'
+                          : 'Verify OTP & Complete Job'}
                     </Text>
                   </TouchableOpacity>
                 </View>
               )}
             </View>
           ) : (
-            <View style={styles.card}>
+            <View style={styles.emptyCard}>
+              <Image
+                source={PARTNER_IMAGES.noJobs}
+                style={styles.emptyJobsImg}
+                resizeMode="contain"
+              />
               <Text style={styles.customerName}>No active jobs right now</Text>
-              <Text style={styles.addressText}>
-                Stay near your hub while online. You will receive an audio alert when a nearby booking arrives.
+              <Text style={styles.emptySubText}>
+                Stay online at your Velachery Hub to receive instant 15-minute dispatches.
               </Text>
-              <TouchableOpacity
-                style={[styles.bigBtn, { backgroundColor: C.bgMuted }]}
-                onPress={() => void fetchMyJobs(token)}
-              >
-                <Text style={[styles.bigBtnText, { color: C.textPrimary }]}>Check for Jobs</Text>
-              </TouchableOpacity>
             </View>
           )
         ) : (
-          <View style={styles.card}>
-            <Text style={styles.label}>Total Completed Earnings</Text>
-            <Text style={styles.earningsTotal}>{formatINR(completedStats.totalPaise)}</Text>
-            <Text style={styles.addressText}>{completedStats.count} completed jobs (incl. 100% tips)</Text>
+          <View>
+            <View style={styles.earningsCard}>
+              <View style={styles.walletBadge}>
+                <Ionicons name="wallet" size={22} color={C.brandPrimary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.earningsLabel}>TOTAL COMPLETED EARNINGS</Text>
+                <Text style={styles.earningsTotal}>{formatINR(completedStats.totalPaise)}</Text>
+                <Text style={styles.earningsSub}>
+                  {completedStats.count} completed {completedStats.count === 1 ? 'job' : 'jobs'} (incl. 100% tips)
+                </Text>
+              </View>
+              <Image
+                source={PARTNER_IMAGES.earningsCoins}
+                style={styles.earningsCoinsImg}
+                resizeMode="contain"
+              />
+            </View>
+
             {completedStats.list.map((job) => (
-              <View key={job.id} style={styles.taskList}>
+              <View key={job.id} style={styles.historyCard}>
                 <View style={styles.jobHeader}>
-                  <Text style={styles.taskRow}>{job.customerName}</Text>
+                  <Text style={{ fontWeight: '700', color: C.textPrimary, fontSize: 15 }}>
+                    {job.customerName}
+                  </Text>
                   <Text style={styles.payoutText}>
                     {formatINR(job.partnerPayoutPaise + (job.tipPaise ?? 0))}
                   </Text>
@@ -366,7 +496,13 @@ function PartnerAppInner() {
           </View>
         )}
 
-        <TouchableOpacity style={styles.sosBtn} onPress={() => void triggerSos(activeJob?.id)}>
+        {/* SOS Emergency Support */}
+        <TouchableOpacity
+          style={styles.sosBtn}
+          onPress={() => void triggerSos(activeJob?.id)}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="call" size={16} color={C.danger} />
           <Text style={styles.sosText}>SOS Emergency Support</Text>
         </TouchableOpacity>
       </ScrollView>
@@ -381,128 +517,259 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'android' ? Math.max(RNStatusBar.currentHeight ?? 32, 32) : 0,
     paddingBottom: Platform.OS === 'android' ? 12 : 0,
   },
-  authBox: { flex: 1, justifyContent: 'center', padding: 20 },
+  errorCenter: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
+  errorTitle: { fontSize: 18, fontWeight: '800', color: C.textPrimary, marginBottom: 8 },
+  errorSub: { fontSize: 13, color: C.textSecondary, textAlign: 'center', marginBottom: 16 },
+  reloadBtn: { backgroundColor: C.brandPrimary, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 },
+  reloadBtnText: { color: '#FFFFFF', fontWeight: '700' },
+
+  // Pro Sign In
+  signinShell: { flex: 1, justifyContent: 'center', padding: 20, position: 'relative' },
+  signinAccentBlob: {
+    position: 'absolute',
+    top: -40,
+    right: -40,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: '#E0F2FE',
+    opacity: 0.7,
+  },
+  signinHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  signinHeading: { fontSize: 28, fontWeight: '800', color: C.textPrimary, marginTop: 4 },
+  signinKitImg: { width: 112, height: 112 },
+  signinCard: {
+    backgroundColor: C.bgCanvas,
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  inputIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: C.brandPrimarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 14,
+  },
+
   scroll: { padding: 16, paddingBottom: 40 },
-  brand: { fontSize: 13, fontWeight: '800', color: C.brandPrimary, textTransform: 'uppercase' },
+  brand: { fontSize: 12, fontWeight: '800', color: C.brandPrimary, letterSpacing: 0.5 },
   heading: { fontSize: 24, fontWeight: '800', color: C.textPrimary, marginTop: 2 },
   topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  shiftPill: { borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10 },
-  shiftOnline: { backgroundColor: C.success },
+  shiftPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  shiftOnline: { backgroundColor: '#16A34A' },
   shiftOffline: { backgroundColor: C.textMuted },
-  shiftPillText: { color: C.textInverse, fontWeight: '800', fontSize: 13 },
-  tabRow: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  dutyDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
+  shiftPillText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
+
+  tabRow: {
+    flexDirection: 'row',
+    backgroundColor: C.bgCanvas,
+    borderRadius: 12,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: C.border,
+    marginTop: 14,
+  },
   tabBtn: {
     flex: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: C.border,
-    backgroundColor: C.bgCanvas,
+    paddingVertical: 10,
+    borderRadius: 9,
     alignItems: 'center',
   },
-  tabBtnActive: { backgroundColor: C.brandPrimary, borderColor: C.brandPrimary },
+  tabBtnActive: { backgroundColor: C.brandPrimary },
   tabText: { fontWeight: '700', color: C.textSecondary, fontSize: 13 },
-  tabTextActive: { color: C.textInverse },
+  tabTextActive: { color: '#FFFFFF' },
+
+  alertBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    padding: 12,
+    borderRadius: 12,
+  },
+  alertText: { color: C.danger, fontWeight: '700', fontSize: 12, flex: 1 },
+
   card: {
     backgroundColor: C.bgCanvas,
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: C.border,
-    padding: 18,
-    marginTop: 16,
+    padding: 16,
+    marginTop: 14,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
   },
-  mapContainer: {
-    height: 150,
-    borderRadius: 12,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: C.border,
-    marginTop: 12,
-  },
-  map: { flex: 1 },
-  navMapsBtn: {
-    marginTop: 10,
-    borderWidth: 1,
-    borderColor: C.brandPrimary,
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: 'center',
+  jobHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  statusBadgePill: {
     backgroundColor: C.brandPrimarySoft,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
-  navMapsText: { color: C.brandPrimary, fontWeight: '700', fontSize: 13 },
-  label: { fontSize: 12, fontWeight: '700', color: C.textSecondary, textTransform: 'uppercase' },
+  statusBadge: {
+    color: C.brandPrimary,
+    fontWeight: '800',
+    fontSize: 11,
+  },
+  payoutText: { fontSize: 16, fontWeight: '800', color: '#16A34A' },
+  customerName: { fontSize: 20, fontWeight: '800', color: C.textPrimary, marginTop: 10 },
+  addressRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 4 },
+  addressText: { fontSize: 13, color: C.textSecondary, flex: 1, lineHeight: 19 },
+  gateBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    backgroundColor: '#FEF3C7',
+    padding: 10,
+    borderRadius: 10,
+  },
+  gateNote: {
+    color: '#B45309',
+    fontSize: 12,
+    fontWeight: '700',
+    flex: 1,
+  },
+  taskList: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderColor: C.border, marginBottom: 14 },
+  taskItemRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  taskRow: { fontSize: 14, fontWeight: '700', color: C.textPrimary },
+
+  label: { fontSize: 11, fontWeight: '700', color: C.textSecondary, letterSpacing: 0.4 },
   input: {
-    marginTop: 6,
+    marginTop: 4,
     borderWidth: 1,
     borderColor: C.border,
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 16,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+    fontWeight: '600',
+    color: C.textPrimary,
     backgroundColor: C.bgSurface,
   },
   otpInput: {
-    marginTop: 6,
+    marginTop: 8,
     borderWidth: 1.5,
     borderColor: C.brandPrimary,
     borderRadius: 12,
-    padding: 14,
+    padding: 12,
     fontSize: 22,
     fontWeight: '800',
     letterSpacing: 8,
     textAlign: 'center',
     backgroundColor: C.bgSurface,
+    marginBottom: 12,
   },
   bigBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
     marginTop: 16,
     backgroundColor: C.brandPrimary,
-    borderRadius: 14,
-    paddingVertical: 16,
-    alignItems: 'center',
+    borderRadius: 12,
+    paddingVertical: 14,
   },
-  bigBtnText: { color: C.textInverse, fontSize: 16, fontWeight: '800' },
+  bigBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   declineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     borderRadius: 12,
     paddingVertical: 12,
-    alignItems: 'center',
     borderWidth: 1,
     borderColor: C.border,
-  },
-  declineText: { color: C.textSecondary, fontWeight: '700', fontSize: 13 },
-  jobHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  statusBadge: {
-    backgroundColor: C.brandPrimarySoft,
-    color: C.brandPrimary,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    fontWeight: '800',
-    fontSize: 12,
-  },
-  payoutText: { fontSize: 16, fontWeight: '800', color: C.success },
-  earningsTotal: { fontSize: 28, fontWeight: '800', color: C.brandPrimary, marginTop: 6 },
-  customerName: { fontSize: 20, fontWeight: '800', color: C.textPrimary, marginTop: 12 },
-  addressText: { fontSize: 14, color: C.textSecondary, marginTop: 4, lineHeight: 20 },
-  gateNote: {
-    marginTop: 8,
-    backgroundColor: C.instantSoft,
-    color: C.instantAccent,
-    padding: 10,
-    borderRadius: 10,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  taskList: { marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderColor: C.border },
-  taskRow: { fontSize: 15, fontWeight: '600', color: C.textPrimary, marginBottom: 4 },
-  alertBox: { marginTop: 12, backgroundColor: C.dangerSoft, padding: 12, borderRadius: 12 },
-  alertText: { color: C.danger, fontWeight: '700', fontSize: 13 },
-  sosBtn: {
-    marginTop: 20,
-    borderWidth: 1.5,
-    borderColor: C.danger,
-    borderRadius: 14,
-    paddingVertical: 14,
-    alignItems: 'center',
     backgroundColor: C.bgCanvas,
   },
-  sosText: { color: C.danger, fontWeight: '800', fontSize: 15 },
+  declineText: { color: C.textPrimary, fontWeight: '700', fontSize: 13 },
+
+  emptyCard: {
+    backgroundColor: C.bgCanvas,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 24,
+    marginTop: 14,
+    alignItems: 'center',
+  },
+  emptyJobsImg: { width: 120, height: 120, marginBottom: 8 },
+  emptySubText: { fontSize: 13, color: C.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 19 },
+
+  earningsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: C.bgCanvas,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 16,
+    marginTop: 14,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  walletBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: C.brandPrimarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  earningsLabel: { fontSize: 10, fontWeight: '800', color: C.textSecondary, letterSpacing: 0.4 },
+  earningsTotal: { fontSize: 28, fontWeight: '800', color: C.brandPrimary, marginTop: 2 },
+  earningsSub: { fontSize: 11, color: C.textSecondary, marginTop: 2 },
+  earningsCoinsImg: { width: 72, height: 72 },
+  historyCard: {
+    backgroundColor: C.bgCanvas,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 14,
+    marginTop: 10,
+  },
+
+  sosBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 16,
+    borderWidth: 1.5,
+    borderColor: '#FCA5A5',
+    borderRadius: 14,
+    paddingVertical: 14,
+    backgroundColor: C.bgCanvas,
+  },
+  sosText: { color: C.danger, fontWeight: '800', fontSize: 14 },
 });
