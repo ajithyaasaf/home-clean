@@ -353,6 +353,13 @@ function PartnerAppInner() {
         setBookings((prev) => prev.map((b) => (b.id === bookingId ? json.booking! : b)));
       }
       setJobOtpInput('');
+      if (action === 'start') {
+        setStatusIsSuccess(true);
+        setStatusMessage('Start OTP verified! Cleaning job is now IN PROGRESS.');
+      } else if (action === 'complete') {
+        setStatusIsSuccess(true);
+        setStatusMessage('Job completed! Payout added to your Earnings.');
+      }
       await fetchPartnerState(token);
     } catch {
       setStatusIsSuccess(false);
@@ -681,12 +688,11 @@ function PartnerAppInner() {
                 </TouchableOpacity>
               )}
 
-              {(activeJob.status === 'ARRIVED' || activeJob.status === 'IN_PROGRESS') && (
-                <View style={{ marginTop: 14 }}>
-                  <Text style={styles.label}>
-                    {activeJob.status === 'ARRIVED'
-                      ? 'ENTER 4-DIGIT START OTP'
-                      : 'ENTER 4-DIGIT FINISH OTP'}
+              {activeJob.status === 'ARRIVED' && (
+                <View style={styles.otpStageCard}>
+                  <Text style={styles.label}>STEP 1 • ENTER 4-DIGIT START OTP</Text>
+                  <Text style={styles.stageHint}>
+                    Ask {activeJob.customerName} for their 4-digit Start OTP to begin work.
                   </Text>
                   <TextInput
                     style={styles.otpInput}
@@ -697,27 +703,54 @@ function PartnerAppInner() {
                     placeholder="0000"
                   />
                   <TouchableOpacity
-                    style={[styles.bigBtn, busyAction && { opacity: 0.7 }]}
-                    onPress={() =>
-                      void runJobAction(
-                        activeJob.id,
-                        activeJob.status === 'ARRIVED' ? 'start' : 'complete'
-                      )
-                    }
+                    style={[styles.bigBtn, { marginTop: 4 }, busyAction && { opacity: 0.7 }]}
+                    onPress={() => void runJobAction(activeJob.id, 'start')}
                     disabled={busyAction}
                     activeOpacity={0.85}
                   >
-                    <Ionicons
-                      name={activeJob.status === 'ARRIVED' ? 'play-circle-outline' : 'checkmark-done-outline'}
-                      size={18}
-                      color="#FFFFFF"
-                    />
+                    <Ionicons name="play-circle-outline" size={18} color="#FFFFFF" />
                     <Text style={styles.bigBtnText}>
-                      {busyAction
-                        ? 'Verifying...'
-                        : activeJob.status === 'ARRIVED'
-                          ? 'Verify OTP & Start Job'
-                          : 'Verify OTP & Complete Job'}
+                      {busyAction ? 'Verifying...' : 'Verify OTP & Start Job'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {activeJob.status === 'IN_PROGRESS' && (
+                <View style={styles.inProgressCard}>
+                  <View style={styles.inProgressHeader}>
+                    <View style={styles.liveProgressDot} />
+                    <Text style={styles.inProgressTitle}>
+                      Cleaning in Progress • Est. {activeJob.estimatedDurationMin} min
+                    </Text>
+                  </View>
+                  <Text style={styles.stageHint}>
+                    Once you finish all chores, ask {activeJob.customerName} for the 4-digit Finish OTP to complete and claim your payout.
+                  </Text>
+                  <Text style={[styles.label, { marginTop: 12, color: '#065F46' }]}>
+                    STEP 2 • ENTER 4-DIGIT FINISH OTP
+                  </Text>
+                  <TextInput
+                    style={[styles.otpInput, { borderColor: '#16A34A', backgroundColor: '#FFFFFF' }]}
+                    value={jobOtpInput}
+                    onChangeText={setJobOtpInput}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    placeholder="0000"
+                  />
+                  <TouchableOpacity
+                    style={[
+                      styles.bigBtn,
+                      { marginTop: 4, backgroundColor: '#16A34A' },
+                      busyAction && { opacity: 0.7 },
+                    ]}
+                    onPress={() => void runJobAction(activeJob.id, 'complete')}
+                    disabled={busyAction}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="checkmark-done-outline" size={18} color="#FFFFFF" />
+                    <Text style={styles.bigBtnText}>
+                      {busyAction ? 'Verifying...' : 'Verify Finish OTP & Complete Job'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -979,6 +1012,45 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
+  otpStageCard: {
+    marginTop: 14,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 14,
+    padding: 14,
+  },
+  inProgressCard: {
+    marginTop: 14,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1.5,
+    borderColor: '#86EFAC',
+    borderRadius: 14,
+    padding: 14,
+  },
+  inProgressHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  liveProgressDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: '#16A34A',
+  },
+  inProgressTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#065F46',
+  },
+  stageHint: {
+    fontSize: 12,
+    color: C.textSecondary,
+    marginTop: 4,
+    lineHeight: 17,
+  },
   label: { fontSize: 11, fontWeight: '700', color: C.textSecondary, letterSpacing: 0.4 },
   input: {
     marginTop: 4,
