@@ -11,6 +11,7 @@ out/
 web-build/
 android/
 ios/
+*.tsbuildinfo
 
 # Environment files
 .env
