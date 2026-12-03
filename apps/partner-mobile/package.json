@@ -7,23 +7,26 @@
     "start": "expo start --port 8082",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "ota:preview": "eas update --branch preview --message",
-    "ota:prod": "eas update --branch production --message",
+    "build:android:preview": "eas build --profile preview --platform android",
+    "build:android:prod": "eas build --profile production --platform android",
+    "ota:preview": "eas update --channel preview --message",
+    "ota:prod": "eas update --channel production --message",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@babel/runtime": "^8.1.4",
     "@expo/metro-runtime": "~4.0.1",
     "@home-clean/shared": "workspace:*",
-    "@react-native-async-storage/async-storage": "^3.1.1",
+    "@react-native-async-storage/async-storage": "1.23.1",
     "expo": "~52.0.40",
+    "expo-asset": "~11.0.5",
     "expo-status-bar": "~2.0.1",
     "expo-updates": "~0.27.4",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "react-native": "0.76.7",
-    "react-native-maps": "^1.29.11",
-    "react-native-web": "^0.21.4"
+    "react-native": "0.76.9",
+    "react-native-maps": "1.18.0",
+    "react-native-web": "~0.19.13"
   },
   "devDependencies": {
     "@types/react": "~18.3.12",

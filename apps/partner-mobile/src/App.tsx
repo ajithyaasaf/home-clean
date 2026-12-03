@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Linking,
+  Platform,
   SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -28,6 +30,50 @@ interface PartnerBooking {
 }
 
 export default function App() {
+  return (
+    <PartnerErrorBoundary>
+      <PartnerAppInner />
+    </PartnerErrorBoundary>
+  );
+}
+
+class PartnerErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message ?? 'Unexpected error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <SafeAreaView style={styles.safeArea}>
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+            <Text style={{ fontSize: 18, fontWeight: '800', color: C.textPrimary, marginBottom: 8 }}>
+              Something went wrong
+            </Text>
+            <Text style={{ fontSize: 13, color: C.textSecondary, textAlign: 'center', marginBottom: 16 }}>
+              {this.state.message}
+            </Text>
+            <TouchableOpacity
+              onPress={() => this.setState({ hasError: false, message: '' })}
+              style={{ backgroundColor: C.brandPrimary, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Reload Screen</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function PartnerAppInner() {
   const [token, setToken] = useState<string | null>(null);
   const [phone, setPhone] = useState('9840011111');
   const [otp, setOtp] = useState('123456');
@@ -329,7 +375,12 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: C.bgSurface },
+  safeArea: {
+    flex: 1,
+    backgroundColor: C.bgSurface,
+    paddingTop: Platform.OS === 'android' ? Math.max(RNStatusBar.currentHeight ?? 32, 32) : 0,
+    paddingBottom: Platform.OS === 'android' ? 12 : 0,
+  },
   authBox: { flex: 1, justifyContent: 'center', padding: 20 },
   scroll: { padding: 16, paddingBottom: 40 },
   brand: { fontSize: 13, fontWeight: '800', color: C.brandPrimary, textTransform: 'uppercase' },
