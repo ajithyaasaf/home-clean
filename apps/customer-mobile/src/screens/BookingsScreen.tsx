@@ -9,33 +9,43 @@ const C = designTokens.colors;
 
 type BookingFilter = 'upcoming' | 'completed' | 'cancelled';
 
+const COMPLETED_STATUSES = new Set(['COMPLETED', 'RATED']);
+const CANCELLED_STATUSES = new Set(['CANCELLED', 'NO_PRO_FOUND']);
+
 interface BookingsScreenProps {
   bookings: ActiveBooking[];
   onSelectBooking: (booking: ActiveBooking) => void;
   onBookNow: () => void;
 }
 
+function formatSlotMeta(b: ActiveBooking): string {
+  if (b.scheduledSlotLabel) return b.scheduledSlotLabel;
+  if (b.mode === 'instant') return 'Instant 15-min';
+  if (b.scheduledStart) {
+    const dt = new Date(b.scheduledStart);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    }
+  }
+  return 'Scheduled';
+}
+
 export function BookingsScreen({ bookings, onSelectBooking, onBookNow }: BookingsScreenProps) {
   const [filter, setFilter] = useState<BookingFilter>('upcoming');
 
   const upcomingList = bookings.filter(
-    (b) => b.status !== 'COMPLETED' && b.status !== 'CANCELLED'
+    (b) => !COMPLETED_STATUSES.has(b.status) && !CANCELLED_STATUSES.has(b.status)
   );
-  const completedList = bookings.filter((b) => b.status === 'COMPLETED');
-  const cancelledList = bookings.filter((b) => b.status === 'CANCELLED');
+  const completedList = bookings.filter((b) => COMPLETED_STATUSES.has(b.status));
+  const cancelledList = bookings.filter((b) => CANCELLED_STATUSES.has(b.status));
 
   const activeList =
-    filter === 'upcoming'
-      ? upcomingList
-      : filter === 'completed'
-      ? completedList
-      : cancelledList;
+    filter === 'upcoming' ? upcomingList : filter === 'completed' ? completedList : cancelledList;
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
       <Text style={styles.heading}>My Bookings</Text>
 
-      {/* Segmented Filter Pills: Upcoming (N) | Completed | Cancelled */}
       <View style={styles.filterRow}>
         <TouchableOpacity
           style={[styles.filterPill, filter === 'upcoming' && styles.filterPillActive]}
@@ -46,12 +56,7 @@ export function BookingsScreen({ bookings, onSelectBooking, onBookNow }: Booking
           </Text>
           {upcomingList.length > 0 ? (
             <View style={[styles.countBadge, filter === 'upcoming' && styles.countBadgeActive]}>
-              <Text
-                style={[
-                  styles.countText,
-                  filter === 'upcoming' && { color: C.brandPrimary },
-                ]}
-              >
+              <Text style={[styles.countText, filter === 'upcoming' && { color: C.brandPrimary }]}>
                 {upcomingList.length}
               </Text>
             </View>
@@ -65,6 +70,13 @@ export function BookingsScreen({ bookings, onSelectBooking, onBookNow }: Booking
           <Text style={[styles.filterText, filter === 'completed' && styles.filterTextActive]}>
             Completed
           </Text>
+          {completedList.length > 0 ? (
+            <View style={[styles.countBadge, filter === 'completed' && styles.countBadgeActive]}>
+              <Text style={[styles.countText, filter === 'completed' && { color: C.brandPrimary }]}>
+                {completedList.length}
+              </Text>
+            </View>
+          ) : null}
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -90,18 +102,10 @@ export function BookingsScreen({ bookings, onSelectBooking, onBookNow }: Booking
         </View>
       ) : (
         activeList.map((b) => {
-          const isDone = b.status === 'COMPLETED';
-          const isCancelled = b.status === 'CANCELLED';
-          const badgeBg = isCancelled
-            ? C.dangerSoft
-            : isDone
-            ? C.successSoft
-            : C.brandPrimarySoft;
-          const badgeColor = isCancelled
-            ? C.danger
-            : isDone
-            ? C.success
-            : C.brandPrimary;
+          const isDone = COMPLETED_STATUSES.has(b.status);
+          const isCancelled = CANCELLED_STATUSES.has(b.status);
+          const badgeBg = isCancelled ? C.dangerSoft : isDone ? C.successSoft : C.brandPrimarySoft;
+          const badgeColor = isCancelled ? C.danger : isDone ? C.success : C.brandPrimary;
 
           return (
             <TouchableOpacity
@@ -111,22 +115,24 @@ export function BookingsScreen({ bookings, onSelectBooking, onBookNow }: Booking
               activeOpacity={0.8}
             >
               <View style={styles.thumbBox}>
-                <Image
-                  source={APP_IMAGES.svcHomeCleaning}
-                  style={styles.thumbImg}
-                  resizeMode="contain"
-                />
+                <Image source={APP_IMAGES.svcHomeCleaning} style={styles.thumbImg} resizeMode="contain" />
               </View>
 
               <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>
-                  {b.items?.[0]?.serviceName ?? 'Home Cleaning'}
-                </Text>
+                <Text style={styles.cardTitle}>{b.items?.[0]?.serviceName ?? 'Home Cleaning'}</Text>
                 <Text style={styles.cardMeta}>
-                  {b.scheduledSlot ?? 'Instant 15-min'} • {formatINR(b.totalPaise)}
+                  {formatSlotMeta(b)} • {formatINR(b.totalPaise)}
                 </Text>
-                <View style={[styles.statusBadge, { backgroundColor: badgeBg }]}>
-                  <Text style={[styles.statusText, { color: badgeColor }]}>{b.status}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                  <View style={[styles.statusBadge, { backgroundColor: badgeBg, marginTop: 0 }]}>
+                    <Text style={[styles.statusText, { color: badgeColor }]}>{b.status}</Text>
+                  </View>
+                  {typeof b.ratingStars === 'number' ? (
+                    <View style={styles.ratedPill}>
+                      <Ionicons name="star" size={11} color="#D97706" />
+                      <Text style={styles.ratedPillText}>{b.ratingStars}/5</Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
 
@@ -216,7 +222,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
-    marginTop: 6,
   },
   statusText: { fontSize: 10, fontWeight: '800' },
+  ratedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  ratedPillText: { fontSize: 10, fontWeight: '800', color: '#92400E' },
 });

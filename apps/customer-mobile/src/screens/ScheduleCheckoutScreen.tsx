@@ -11,7 +11,7 @@ import {
 import { Ionicons } from '../components/AppIcon';
 import { designTokens, formatINR, type BookingMode } from '@home-clean/shared';
 import { getServiceImage } from '../assets';
-import type { AddressItem, ServiceItem } from '../types';
+import type { AddressItem, ServiceItem, ZoneItem } from '../types';
 
 const C = designTokens.colors;
 
@@ -23,6 +23,29 @@ const COUPONS = [
   { code: 'CLEAN50', label: '₹50 OFF' },
   { code: 'FIRST20', label: '20% OFF' },
 ];
+
+export function computeScheduledSlot(selectedDateIdx: number, selectedSlot: string): {
+  scheduledStartIso: string;
+  scheduledSlotLabel: string;
+} {
+  const base = new Date();
+  const day = new Date(base.getFullYear(), base.getMonth(), base.getDate() + selectedDateIdx);
+  const match = selectedSlot.match(/^(\d+):(\d+)\s*(AM|PM)$/i);
+  if (match) {
+    let hour = Number(match[1]);
+    const min = Number(match[2]);
+    const period = match[3]!.toUpperCase();
+    if (period === 'PM' && hour < 12) hour += 12;
+    if (period === 'AM' && hour === 12) hour = 0;
+    day.setHours(hour, min, 0, 0);
+  }
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const dateTag = selectedDateIdx === 0 ? 'Today' : selectedDateIdx === 1 ? 'Tomorrow' : `${dayNames[day.getDay()]} ${day.getDate()}`;
+  return {
+    scheduledStartIso: day.toISOString(),
+    scheduledSlotLabel: `${dateTag}, ${selectedSlot}`,
+  };
+}
 
 interface ScheduleCheckoutScreenProps {
   mode: BookingMode;
@@ -40,6 +63,7 @@ interface ScheduleCheckoutScreenProps {
   paymentMethod: 'upi' | 'pay_after_service';
   onChangePaymentMethod: (m: 'upi' | 'pay_after_service') => void;
   currentAddress: AddressItem;
+  activeZone: ZoneItem | null;
   onChangeAddress: () => void;
   primaryService: ServiceItem | null;
   itemCount: number;
@@ -73,6 +97,7 @@ export function ScheduleCheckoutScreen({
   paymentMethod,
   onChangePaymentMethod,
   currentAddress,
+  activeZone,
   onChangeAddress,
   primaryService,
   itemCount,
@@ -101,9 +126,11 @@ export function ScheduleCheckoutScreen({
     ? getServiceImage(primaryService)
     : { image: undefined, bgColor: C.bgSurface };
 
+  const instantDisabled = activeZone ? !activeZone.isInstantEnabled : false;
+  const surge = activeZone?.surgeMultiplier ?? 1;
+
   return (
     <View style={styles.root}>
-      {/* Top Bar */}
       <View style={styles.topBar}>
         <TouchableOpacity onPress={onBack} style={styles.backBtn} activeOpacity={0.7}>
           <Ionicons name="arrow-back" size={22} color={C.textPrimary} />
@@ -115,7 +142,6 @@ export function ScheduleCheckoutScreen({
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* Mode Switcher Pill: Instant / Schedule / Repeat */}
         <View style={styles.modeBar}>
           {(
             [
@@ -125,11 +151,15 @@ export function ScheduleCheckoutScreen({
             ] as const
           ).map((item) => {
             const active = mode === item.id;
+            const disabled = item.id === 'instant' && instantDisabled;
             return (
               <TouchableOpacity
                 key={item.id}
-                style={[styles.modePill, active && styles.modePillActive]}
-                onPress={() => onChangeMode(item.id)}
+                style={[styles.modePill, active && styles.modePillActive, disabled && { opacity: 0.45 }]}
+                onPress={() => {
+                  if (!disabled) onChangeMode(item.id);
+                }}
+                disabled={disabled}
                 activeOpacity={0.8}
               >
                 <Ionicons
@@ -145,6 +175,24 @@ export function ScheduleCheckoutScreen({
           })}
         </View>
 
+        {instantDisabled ? (
+          <View style={styles.surgeWarnBanner}>
+            <Ionicons name="information-circle" size={16} color="#B45309" />
+            <Text style={styles.surgeWarnText}>
+              15-min Instant dispatch is paused in {activeZone?.name}. Please pick a scheduled slot.
+            </Text>
+          </View>
+        ) : null}
+
+        {surge > 1 ? (
+          <View style={styles.surgeWarnBanner}>
+            <Ionicons name="trending-up" size={16} color="#B45309" />
+            <Text style={styles.surgeWarnText}>
+              High demand in {activeZone?.name}: {surge}× surge multiplier is included below.
+            </Text>
+          </View>
+        ) : null}
+
         {mode === 'instant' ? (
           <View style={styles.instantBanner}>
             <View style={styles.instantIconBox}>
@@ -153,13 +201,12 @@ export function ScheduleCheckoutScreen({
             <View style={{ flex: 1 }}>
               <Text style={styles.instantTitle}>Express 15-Min Dispatch</Text>
               <Text style={styles.instantSub}>
-                Nearest available verified Pro in {currentAddress.label} will start immediately.
+                Nearest available verified Pro in {activeZone?.name ?? currentAddress.label} will start immediately.
               </Text>
             </View>
           </View>
         ) : (
           <>
-            {/* Date Strip */}
             <View style={styles.dateRow}>
               {dateChips.map((chip, idx) => {
                 const active = selectedDateIdx === idx;
@@ -170,21 +217,13 @@ export function ScheduleCheckoutScreen({
                     onPress={() => onSelectDateIdx(idx)}
                     activeOpacity={0.8}
                   >
-                    <Text style={[styles.dateTop, active && styles.dateTextActive]}>
-                      {chip.labelTop}
-                    </Text>
-                    <Text style={[styles.dateBottom, active && styles.dateTextActive]}>
-                      {chip.labelBottom}
-                    </Text>
+                    <Text style={[styles.dateTop, active && styles.dateTextActive]}>{chip.labelTop}</Text>
+                    <Text style={[styles.dateBottom, active && styles.dateTextActive]}>{chip.labelBottom}</Text>
                   </TouchableOpacity>
                 );
               })}
-              <View style={styles.calendarIconBtn}>
-                <Ionicons name="calendar-outline" size={20} color={C.textSecondary} />
-              </View>
             </View>
 
-            {/* Repeat Days if recurring */}
             {mode === 'recurring' ? (
               <View style={styles.sectionBox}>
                 <Text style={styles.sectionHeading}>Repeat Every Week On</Text>
@@ -197,9 +236,7 @@ export function ScheduleCheckoutScreen({
                         style={[styles.dayChip, on && styles.dayChipActive]}
                         onPress={() => onToggleRepeatDay(day)}
                       >
-                        <Text style={[styles.dayChipText, on && styles.dayChipTextActive]}>
-                          {day}
-                        </Text>
+                        <Text style={[styles.dayChipText, on && styles.dayChipTextActive]}>{day}</Text>
                       </TouchableOpacity>
                     );
                   })}
@@ -207,7 +244,6 @@ export function ScheduleCheckoutScreen({
               </View>
             ) : null}
 
-            {/* Choose a Time Slot */}
             <Text style={styles.slotSectionTitle}>Choose a Time Slot</Text>
 
             <View style={styles.slotGroupHeader}>
@@ -269,11 +305,12 @@ export function ScheduleCheckoutScreen({
           </>
         )}
 
-        {/* Service Address Card */}
         <TouchableOpacity style={styles.detailCard} onPress={onChangeAddress} activeOpacity={0.8}>
           <Ionicons name="location-outline" size={20} color={C.brandPrimary} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.detailTitle}>{currentAddress.label}</Text>
+            <Text style={styles.detailTitle}>
+              {currentAddress.label} • {activeZone?.city ?? 'Tamil Nadu'}
+            </Text>
             <Text style={styles.detailSub} numberOfLines={1}>
               {currentAddress.fullAddress}
             </Text>
@@ -281,7 +318,6 @@ export function ScheduleCheckoutScreen({
           <Ionicons name="chevron-forward" size={18} color={C.textMuted} />
         </TouchableOpacity>
 
-        {/* Coupons & Instructions */}
         <View style={styles.billCard}>
           <Text style={styles.cardHeading}>Coupons & Gate Instructions</Text>
           <View style={styles.couponChipsRow}>
@@ -321,9 +357,8 @@ export function ScheduleCheckoutScreen({
           />
         </View>
 
-        {/* Payment Method & Bill Breakdown */}
         <View style={styles.billCard}>
-          <Text style={styles.cardHeading}>Payment Method</Text>
+          <Text style={styles.cardHeading}>Payment Preference</Text>
           <View style={styles.payRow}>
             <TouchableOpacity
               style={[styles.payChip, paymentMethod === 'upi' && styles.payChipActive]}
@@ -335,14 +370,11 @@ export function ScheduleCheckoutScreen({
                 color={paymentMethod === 'upi' ? C.brandPrimary : C.textSecondary}
               />
               <Text style={[styles.payText, paymentMethod === 'upi' && styles.payTextActive]}>
-                UPI Instant
+                UPI Intent
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[
-                styles.payChip,
-                paymentMethod === 'pay_after_service' && styles.payChipActive,
-              ]}
+              style={[styles.payChip, paymentMethod === 'pay_after_service' && styles.payChipActive]}
               onPress={() => onChangePaymentMethod('pay_after_service')}
             >
               <Ionicons
@@ -350,12 +382,7 @@ export function ScheduleCheckoutScreen({
                 size={16}
                 color={paymentMethod === 'pay_after_service' ? C.brandPrimary : C.textSecondary}
               />
-              <Text
-                style={[
-                  styles.payText,
-                  paymentMethod === 'pay_after_service' && styles.payTextActive,
-                ]}
-              >
+              <Text style={[styles.payText, paymentMethod === 'pay_after_service' && styles.payTextActive]}>
                 Pay After Service
               </Text>
             </TouchableOpacity>
@@ -363,7 +390,7 @@ export function ScheduleCheckoutScreen({
 
           <View style={styles.divider} />
           <View style={styles.billLine}>
-            <Text style={styles.billLabel}>Service Total</Text>
+            <Text style={styles.billLabel}>Service Total{surge > 1 ? ` (${surge}× zone surge)` : ''}</Text>
             <Text style={styles.billVal}>{formatINR(quote.subtotalPaise)}</Text>
           </View>
           {quote.instantFeePaise > 0 ? (
@@ -375,9 +402,7 @@ export function ScheduleCheckoutScreen({
           {quote.discountPaise > 0 ? (
             <View style={styles.billLine}>
               <Text style={[styles.billLabel, { color: C.success }]}>Savings & Discount</Text>
-              <Text style={[styles.billVal, { color: C.success }]}>
-                -{formatINR(quote.discountPaise)}
-              </Text>
+              <Text style={[styles.billVal, { color: C.success }]}>-{formatINR(quote.discountPaise)}</Text>
             </View>
           ) : null}
           <View style={styles.billLine}>
@@ -398,13 +423,10 @@ export function ScheduleCheckoutScreen({
         ) : null}
       </ScrollView>
 
-      {/* Sticky Bottom Summary + Confirm CTA */}
       <View style={styles.bottomBar}>
         <View style={styles.summaryRow}>
           <View style={[styles.summaryThumbBox, { backgroundColor: thumb.bgColor }]}>
-            {thumb.image ? (
-              <Image source={thumb.image} style={styles.summaryThumb} resizeMode="contain" />
-            ) : null}
+            {thumb.image ? <Image source={thumb.image} style={styles.summaryThumb} resizeMode="contain" /> : null}
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.summaryTitle} numberOfLines={1}>
@@ -467,6 +489,16 @@ const styles = StyleSheet.create({
   modePillActive: { backgroundColor: C.brandPrimary },
   modePillText: { fontSize: 12, fontWeight: '700', color: C.textSecondary },
   modePillTextActive: { color: '#FFFFFF' },
+  surgeWarnBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+  },
+  surgeWarnText: { fontSize: 12, fontWeight: '600', color: '#92400E', flex: 1 },
   instantBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -502,16 +534,6 @@ const styles = StyleSheet.create({
   dateTop: { fontSize: 12, fontWeight: '700', color: C.textPrimary },
   dateBottom: { fontSize: 11, color: C.textSecondary, marginTop: 2 },
   dateTextActive: { color: '#FFFFFF' },
-  calendarIconBtn: {
-    width: 44,
-    height: 52,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: C.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: C.bgSurface,
-  },
   sectionBox: { marginBottom: 14 },
   sectionHeading: { fontSize: 13, fontWeight: '700', color: C.textPrimary, marginBottom: 8 },
   daysRow: { flexDirection: 'row', gap: 6 },

@@ -8,6 +8,8 @@ import {
   createDb,
   desc,
   eq,
+  hubs,
+  inArray,
   otpChallenges,
   partnerProfiles,
   paymentsLedger,
@@ -26,12 +28,20 @@ import {
   type BookingStatus,
   type UserRole,
 } from '@home-clean/shared';
-import { distanceKm, rankDispatchCandidates, type DispatchCandidate } from '../lib/geo.ts';
+import {
+  computeNextSubscriptionRun,
+  distanceKm,
+  findBusyPartnerIds,
+  rankDispatchCandidates,
+  type DispatchCandidate,
+} from '../lib/geo.ts';
 import type {
   AddressRecord,
+  BookingEventRecord,
   BookingRecord,
   ChatMessageRecord,
   CreateBookingInput,
+  HubRecord,
   PartnerProfileRecord,
   PlatformStore,
   ServiceRecord,
@@ -45,9 +55,21 @@ function randomFourDigitOtp(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
 }
 
+function mapUserRow(u: typeof users.$inferSelect): UserRecord {
+  return {
+    id: u.id,
+    phone: u.phone,
+    name: u.name,
+    email: u.email ?? undefined,
+    whatsappOptIn: u.whatsappOptIn,
+    preferredPartnerId: u.preferredPartnerId ?? undefined,
+    role: u.role as UserRole,
+    createdAt: u.createdAt.toISOString(),
+  };
+}
+
 export class PostgresPlatformStore implements PlatformStore {
   private readonly db: HomeCleanDb;
-  private declinedByBooking = new Map<string, Set<string>>();
 
   constructor(databaseUrl: string) {
     this.db = createDb(databaseUrl);
@@ -82,18 +104,18 @@ export class PostgresPlatformStore implements PlatformStore {
   async findOrCreateUser(phone: string, role: UserRole, name?: string): Promise<UserRecord> {
     const existing = await this.db.select().from(users).where(eq(users.phone, phone)).limit(1);
     if (existing[0]) {
-      return {
-        id: existing[0].id,
-        phone: existing[0].phone,
-        name: existing[0].name,
-        role: existing[0].role as UserRole,
-        createdAt: existing[0].createdAt.toISOString(),
-      };
+      if (existing[0].role !== role) {
+        throw new Error(`This mobile number is already registered as a ${existing[0].role} account.`);
+      }
+      return mapUserRow(existing[0]);
     }
 
     const id = `usr_${role}_${crypto.randomUUID().slice(0, 8)}`;
     const userName = name ?? (role === 'partner' ? 'New Partner' : 'Customer');
-    await this.db.insert(users).values({ id, phone, name: userName, role });
+    const [inserted] = await this.db
+      .insert(users)
+      .values({ id, phone, name: userName, role, whatsappOptIn: true })
+      .returning();
 
     if (role === 'partner') {
       await this.db.insert(partnerProfiles).values({
@@ -110,24 +132,43 @@ export class PostgresPlatformStore implements PlatformStore {
       });
     }
 
-    return { id, phone, name: userName, role, createdAt: new Date().toISOString() };
+    return mapUserRow(inserted!);
   }
 
   async getUserById(id: string): Promise<UserRecord | null> {
     const rows = await this.db.select().from(users).where(eq(users.id, id)).limit(1);
-    const u = rows[0];
-    if (!u) return null;
-    return {
-      id: u.id,
-      phone: u.phone,
-      name: u.name,
-      role: u.role as UserRole,
-      createdAt: u.createdAt.toISOString(),
-    };
+    return rows[0] ? mapUserRow(rows[0]) : null;
+  }
+
+  async updateUserProfile(
+    userId: string,
+    patch: { name?: string; email?: string; whatsappOptIn?: boolean; preferredPartnerId?: string | null }
+  ): Promise<UserRecord | null> {
+    const existing = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
+    if (!existing[0]) return null;
+
+    const values: Partial<typeof users.$inferInsert> = {};
+    if (typeof patch.name === 'string' && patch.name.trim()) values.name = patch.name.trim();
+    if (typeof patch.email === 'string') values.email = patch.email.trim() || null;
+    if (typeof patch.whatsappOptIn === 'boolean') values.whatsappOptIn = patch.whatsappOptIn;
+    if (patch.preferredPartnerId !== undefined) values.preferredPartnerId = patch.preferredPartnerId;
+
+    if (Object.keys(values).length === 0) return mapUserRow(existing[0]);
+
+    const [updated] = await this.db
+      .update(users)
+      .set(values)
+      .where(eq(users.id, userId))
+      .returning();
+    return updated ? mapUserRow(updated) : null;
   }
 
   async listActiveZones(): Promise<ZoneRecord[]> {
     return this.db.select().from(zones).where(eq(zones.isActive, true));
+  }
+
+  async listHubs(): Promise<HubRecord[]> {
+    return this.db.select().from(hubs);
   }
 
   async resolveZone(lat: number, lng: number): Promise<ZoneRecord | null> {
@@ -158,6 +199,13 @@ export class PostgresPlatformStore implements PlatformStore {
 
   async listActiveServices(): Promise<ServiceRecord[]> {
     const rows = await this.db.select().from(services).where(eq(services.isActive, true));
+    return rows
+      .map((s) => ({ ...s, category: s.category as ServiceRecord['category'] }))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+
+  async listAllServices(): Promise<ServiceRecord[]> {
+    const rows = await this.db.select().from(services);
     return rows
       .map((s) => ({ ...s, category: s.category as ServiceRecord['category'] }))
       .sort((a, b) => a.sortOrder - b.sortOrder);
@@ -226,18 +274,22 @@ export class PostgresPlatformStore implements PlatformStore {
   }
 
   async listPartners(): Promise<PartnerProfileRecord[]> {
-    const [profiles, allUsers] = await Promise.all([
+    const [profiles, allUsers, allHubs] = await Promise.all([
       this.db.select().from(partnerProfiles),
       this.db.select().from(users).where(eq(users.role, 'partner')),
+      this.db.select().from(hubs),
     ]);
     const userMap = new Map(allUsers.map((u) => [u.id, u]));
+    const hubMap = new Map(allHubs.map((h) => [h.id, h.name]));
     return profiles.map((p) => {
       const u = userMap.get(p.userId);
+      const hubId = p.hubId ?? 'hub_velachery_1';
       return {
         userId: p.userId,
         name: u?.name ?? 'Partner',
         phone: u?.phone ?? '',
-        hubId: p.hubId ?? 'hub_velachery_1',
+        hubId,
+        hubName: hubMap.get(hubId),
         kycStatus: p.kycStatus as PartnerProfileRecord['kycStatus'],
         gender: (p.gender as 'female' | 'male') ?? 'female',
         skills: p.skills ?? [],
@@ -273,19 +325,22 @@ export class PostgresPlatformStore implements PlatformStore {
 
   private async hydrateBookings(rows: Array<typeof bookings.$inferSelect>): Promise<BookingRecord[]> {
     if (rows.length === 0) return [];
-    const [allItems, allUsers, allAddrs, allReviews] = await Promise.all([
+    const [allItems, allUsers, allAddrs, allReviews, allPartners] = await Promise.all([
       this.db.select().from(bookingItems),
       this.db.select().from(users),
       this.db.select().from(addresses),
       this.db.select().from(reviews),
+      this.db.select().from(partnerProfiles),
     ]);
     const userMap = new Map(allUsers.map((u) => [u.id, u]));
     const addrMap = new Map(allAddrs.map((a) => [a.id, a]));
     const reviewMap = new Map(allReviews.map((r) => [r.bookingId, r]));
+    const partnerMap = new Map(allPartners.map((p) => [p.userId, p]));
 
     return rows.map((b) => {
       const cust = userMap.get(b.customerId);
-      const part = b.partnerId ? userMap.get(b.partnerId) : undefined;
+      const partUser = b.partnerId ? userMap.get(b.partnerId) : undefined;
+      const partProfile = b.partnerId ? partnerMap.get(b.partnerId) : undefined;
       const addr = addrMap.get(b.addressId);
       const rev = reviewMap.get(b.id);
       const items = allItems
@@ -303,7 +358,10 @@ export class PostgresPlatformStore implements PlatformStore {
         customerId: b.customerId,
         customerName: cust?.name ?? 'Customer',
         partnerId: b.partnerId ?? undefined,
-        partnerName: part?.name,
+        partnerName: partUser?.name,
+        partnerPhone: partUser?.phone,
+        partnerRatingAvg: partProfile?.ratingAvg,
+        partnerCompletedJobs: partProfile?.completedJobs,
         zoneId: b.zoneId,
         address: addr
           ? {
@@ -327,6 +385,7 @@ export class PostgresPlatformStore implements PlatformStore {
         mode: b.mode as BookingMode,
         status: b.status as BookingStatus,
         scheduledStart: b.scheduledStart.toISOString(),
+        scheduledSlotLabel: b.scheduledSlotLabel ?? undefined,
         estimatedDurationMin: b.estimatedDurationMin,
         items,
         subtotalPaise: b.subtotalPaise,
@@ -364,6 +423,38 @@ export class PostgresPlatformStore implements PlatformStore {
     return hydrated[0] ?? null;
   }
 
+  async listBookingEvents(bookingId: string): Promise<BookingEventRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(bookingEvents)
+      .where(eq(bookingEvents.bookingId, bookingId))
+      .orderBy(bookingEvents.createdAt);
+    return rows.map((e) => ({
+      id: e.id,
+      bookingId: e.bookingId,
+      fromStatus: e.fromStatus ?? undefined,
+      toStatus: e.toStatus,
+      actorId: e.actorId,
+      note: e.note ?? undefined,
+      createdAt: e.createdAt.toISOString(),
+    }));
+  }
+
+  private async getBusyPartnersSet(targetStartMs: number, excludeBookingId?: string): Promise<Set<string>> {
+    const activeRows = await this.db
+      .select({
+        id: bookings.id,
+        partnerId: bookings.partnerId,
+        mode: bookings.mode,
+        status: bookings.status,
+        scheduledStart: bookings.scheduledStart,
+      })
+      .from(bookings)
+      .where(inArray(bookings.status, ['ASSIGNED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS']));
+
+    return findBusyPartnerIds({ bookings: activeRows, targetStartMs, excludeBookingId });
+  }
+
   async createBooking(params: CreateBookingInput): Promise<{ booking: BookingRecord; deduplicated: boolean }> {
     const existing = await this.db
       .select()
@@ -383,6 +474,9 @@ export class PostgresPlatformStore implements PlatformStore {
     ]);
     const zone = zoneRows[0];
     if (!zone || !zone.isActive) throw new Error('Selected zone is not active');
+    if (params.mode === 'instant' && !zone.isInstantEnabled) {
+      throw new Error(`15-min instant dispatch is currently paused in ${zone.name}`);
+    }
 
     const resolvedItems = params.items.map((item) => {
       const svc = activeServices.find((s) => s.id === item.serviceId);
@@ -397,25 +491,30 @@ export class PostgresPlatformStore implements PlatformStore {
       promoCode: params.promoCode,
     });
 
+    const scheduledStartDate = params.scheduledStartIso ? new Date(params.scheduledStartIso) : new Date();
+    const busyPartnerIds = await this.getBusyPartnersSet(scheduledStartDate.getTime());
+
     const requiredCategories = Array.from(new Set(resolvedItems.map((r) => r.service.category)));
-    const candidates: DispatchCandidate[] = partners.map((p) => ({
-      userId: p.userId,
-      name: p.name,
-      lat: p.currentLat,
-      lng: p.currentLng,
-      ratingAvg: p.ratingAvg,
-      gender: p.gender,
-      isOnline: p.isOnline,
-      kycStatus: p.kycStatus,
-      skills: p.skills,
-    }));
+    const candidates: DispatchCandidate[] = partners
+      .filter((p) => !busyPartnerIds.has(p.userId))
+      .map((p) => ({
+        userId: p.userId,
+        name: p.name,
+        lat: p.currentLat,
+        lng: p.currentLng,
+        ratingAvg: p.ratingAvg,
+        gender: p.gender,
+        isOnline: p.isOnline,
+        kycStatus: p.kycStatus,
+        skills: p.skills,
+      }));
 
     const winner = rankDispatchCandidates({
       targetLat: params.address.lat,
       targetLng: params.address.lng,
       candidates,
       requiredCategories,
-      preferredPartnerId: params.preferredPartnerId,
+      preferredPartnerId: params.preferredPartnerId ?? params.customer.preferredPartnerId,
       genderPreference: params.genderPreference,
     })[0];
 
@@ -431,7 +530,8 @@ export class PostgresPlatformStore implements PlatformStore {
       addressId: params.address.id,
       mode: params.mode,
       status,
-      scheduledStart: params.scheduledStartIso ? new Date(params.scheduledStartIso) : new Date(),
+      scheduledStart: scheduledStartDate,
+      scheduledSlotLabel: params.scheduledSlotLabel ?? null,
       estimatedDurationMin: quote.estimatedDurationMin,
       subtotalPaise: quote.subtotalPaise,
       instantFeePaise: quote.instantFeePaise,
@@ -444,6 +544,7 @@ export class PostgresPlatformStore implements PlatformStore {
       endOtp: randomFourDigitOtp(),
       instructions: params.instructions ?? null,
       genderPreference: params.genderPreference,
+      declinedPartnerIds: [],
     });
 
     for (const r of resolvedItems) {
@@ -471,7 +572,13 @@ export class PostgresPlatformStore implements PlatformStore {
     return { booking: created!, deduplicated: false };
   }
 
-  async transitionBooking(bookingId: string, toStatus: BookingStatus, actorRole: UserRole, actorId = 'system') {
+  async transitionBooking(
+    bookingId: string,
+    toStatus: BookingStatus,
+    actorRole: UserRole,
+    actorId = 'system',
+    note?: string
+  ) {
     const existing = await this.getBookingById(bookingId);
     if (!existing) throw new Error('Booking not found');
     assertBookingTransition(existing.status, toStatus, actorRole);
@@ -487,6 +594,7 @@ export class PostgresPlatformStore implements PlatformStore {
       fromStatus: existing.status,
       toStatus,
       actorId,
+      note: note ?? null,
     });
 
     if (toStatus === 'COMPLETED' && existing.partnerId) {
@@ -503,13 +611,20 @@ export class PostgresPlatformStore implements PlatformStore {
   }
 
   async declineAndCascadeBooking(bookingId: string, partnerId: string): Promise<BookingRecord> {
-    const existing = await this.getBookingById(bookingId);
-    if (!existing) throw new Error('Booking not found');
-    const declined = this.declinedByBooking.get(bookingId) ?? new Set<string>();
-    declined.add(partnerId);
-    this.declinedByBooking.set(bookingId, declined);
+    const rawRows = await this.db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1);
+    const raw = rawRows[0];
+    if (!raw) throw new Error('Booking not found');
+    const existing = (await this.hydrateBookings([raw]))[0]!;
 
-    const [partners, activeServices] = await Promise.all([this.listPartners(), this.listActiveServices()]);
+    const declined = new Set<string>(raw.declinedPartnerIds ?? []);
+    declined.add(partnerId);
+
+    const [partners, activeServices, busyPartnerIds] = await Promise.all([
+      this.listPartners(),
+      this.listActiveServices(),
+      this.getBusyPartnersSet(raw.scheduledStart.getTime(), bookingId),
+    ]);
+
     const requiredCategories = Array.from(
       new Set(
         existing.items
@@ -522,7 +637,7 @@ export class PostgresPlatformStore implements PlatformStore {
       targetLat: existing.address.lat,
       targetLng: existing.address.lng,
       candidates: partners
-        .filter((p) => !declined.has(p.userId))
+        .filter((p) => !declined.has(p.userId) && !busyPartnerIds.has(p.userId))
         .map((p) => ({
           userId: p.userId,
           name: p.name,
@@ -537,14 +652,25 @@ export class PostgresPlatformStore implements PlatformStore {
       requiredCategories,
     })[0];
 
+    const nextStatus: BookingStatus = nextWinner ? 'ASSIGNED' : 'NO_PRO_FOUND';
     await this.db
       .update(bookings)
       .set({
         partnerId: nextWinner?.candidate.userId ?? null,
-        status: nextWinner ? 'ASSIGNED' : 'NO_PRO_FOUND',
+        status: nextStatus,
+        declinedPartnerIds: Array.from(declined),
         updatedAt: new Date(),
       })
       .where(eq(bookings.id, bookingId));
+
+    await this.db.insert(bookingEvents).values({
+      id: `be_${crypto.randomUUID().slice(0, 8)}`,
+      bookingId,
+      fromStatus: raw.status,
+      toStatus: nextStatus,
+      actorId: partnerId,
+      note: nextWinner ? `Cascaded to ${nextWinner.candidate.name}` : 'All nearby pros declined or busy',
+    });
 
     const updated = (await this.getBookingById(bookingId))!;
     if (nextWinner) updated.etaMinutes = nextWinner.etaMinutes;
@@ -552,16 +678,33 @@ export class PostgresPlatformStore implements PlatformStore {
   }
 
   async reassignBooking(bookingId: string, partnerId: string): Promise<BookingRecord> {
-    const partner = await this.getPartner(partnerId);
+    const [partner, existing] = await Promise.all([this.getPartner(partnerId), this.getBookingById(bookingId)]);
     if (!partner) throw new Error('Partner not found');
+    if (!existing) throw new Error('Booking not found');
     await this.db
       .update(bookings)
       .set({ partnerId, status: 'ASSIGNED', updatedAt: new Date() })
       .where(eq(bookings.id, bookingId));
+    await this.db.insert(bookingEvents).values({
+      id: `be_${crypto.randomUUID().slice(0, 8)}`,
+      bookingId,
+      fromStatus: existing.status,
+      toStatus: 'ASSIGNED',
+      actorId: 'usr_admin_1',
+      note: `Ops reassigned to ${partner.name}`,
+    });
     return (await this.getBookingById(bookingId))!;
   }
 
-  async rateBooking(bookingId: string, customerId: string, stars: number, tags: string[], comment?: string, tipPaise = 0) {
+  async rateBooking(
+    bookingId: string,
+    customerId: string,
+    stars: number,
+    tags: string[],
+    comment?: string,
+    tipPaise = 0,
+    savePreferredPartner = false
+  ) {
     const booking = await this.transitionBooking(bookingId, 'RATED', 'customer', customerId);
     if (booking.partnerId) {
       await this.db
@@ -577,6 +720,23 @@ export class PostgresPlatformStore implements PlatformStore {
           tipPaise,
         })
         .onConflictDoNothing();
+
+      const partnerReviews = await this.db
+        .select({ stars: reviews.stars })
+        .from(reviews)
+        .where(eq(reviews.partnerId, booking.partnerId));
+      if (partnerReviews.length > 0) {
+        const sum = partnerReviews.reduce((acc, r) => acc + r.stars, 0);
+        const avg = Number((sum / partnerReviews.length).toFixed(2));
+        await this.db
+          .update(partnerProfiles)
+          .set({ ratingAvg: avg })
+          .where(eq(partnerProfiles.userId, booking.partnerId));
+      }
+
+      if (savePreferredPartner) {
+        await this.updateUserProfile(customerId, { preferredPartnerId: booking.partnerId });
+      }
     }
     return (await this.getBookingById(bookingId))!;
   }
@@ -585,7 +745,8 @@ export class PostgresPlatformStore implements PlatformStore {
     const rows = await this.db
       .select()
       .from(bookingMessages)
-      .where(eq(bookingMessages.bookingId, bookingId));
+      .where(eq(bookingMessages.bookingId, bookingId))
+      .orderBy(bookingMessages.createdAt);
     return rows.map((m) => ({
       id: m.id,
       bookingId: m.bookingId,
@@ -622,6 +783,7 @@ export class PostgresPlatformStore implements PlatformStore {
       addressId: s.addressId,
       items: s.items,
       cadence: s.cadence as SubscriptionRecord['cadence'],
+      repeatDays: s.repeatDays ?? [],
       preferredTimeSlot: s.preferredTimeSlot,
       status: s.status as SubscriptionRecord['status'],
       nextRunAt: s.nextRunAt.toISOString(),
@@ -638,6 +800,7 @@ export class PostgresPlatformStore implements PlatformStore {
       addressId: input.addressId,
       items: input.items,
       cadence: input.cadence,
+      repeatDays: input.repeatDays,
       preferredTimeSlot: input.preferredTimeSlot,
       nextRunAt: new Date(input.nextRunAt),
     });
@@ -653,6 +816,7 @@ export class PostgresPlatformStore implements PlatformStore {
     return alerts.map((a) => ({
       id: a.id,
       partnerId: a.partnerId,
+      reporterRole: (a.reporterRole as UserRole) ?? 'partner',
       partnerName: userMap.get(a.partnerId)?.name,
       bookingId: a.bookingId ?? undefined,
       lat: a.lat,
@@ -663,21 +827,31 @@ export class PostgresPlatformStore implements PlatformStore {
     }));
   }
 
-  async createSosAlert(input: { partnerId: string; bookingId?: string; lat: number; lng: number; note?: string }) {
+  async createSosAlert(input: {
+    partnerId: string;
+    reporterRole?: UserRole;
+    bookingId?: string;
+    lat: number;
+    lng: number;
+    note?: string;
+  }) {
     const id = `sos_${crypto.randomUUID().slice(0, 8)}`;
+    const reporter = await this.getUserById(input.partnerId);
+    const reporterRole = input.reporterRole ?? reporter?.role ?? 'partner';
     await this.db.insert(sosAlerts).values({
       id,
       partnerId: input.partnerId,
+      reporterRole,
       bookingId: input.bookingId ?? null,
       lat: input.lat,
       lng: input.lng,
       note: input.note ?? null,
     });
-    const partner = await this.getUserById(input.partnerId);
     return {
       id,
       partnerId: input.partnerId,
-      partnerName: partner?.name,
+      reporterRole,
+      partnerName: reporter?.name,
       bookingId: input.bookingId,
       lat: input.lat,
       lng: input.lng,
@@ -691,6 +865,65 @@ export class PostgresPlatformStore implements PlatformStore {
     await this.db.update(sosAlerts).set({ status: 'resolved' }).where(eq(sosAlerts.id, id));
     const list = await this.listSosAlerts();
     return list.find((a) => a.id === id) ?? null;
+  }
+
+  async runMaintenanceSweep(): Promise<{ timedOutBookings: number; generatedSubscriptions: number }> {
+    const now = Date.now();
+    let timedOutBookings = 0;
+    let generatedSubscriptions = 0;
+
+    const matchingRows = await this.db
+      .select()
+      .from(bookings)
+      .where(eq(bookings.status, 'MATCHING'));
+
+    for (const bk of matchingRows) {
+      if (now - bk.createdAt.getTime() > 15 * 60_000) {
+        await this.transitionBooking(bk.id, 'NO_PRO_FOUND', 'admin', 'system_cron', 'Matching SLA timeout');
+        timedOutBookings += 1;
+      }
+    }
+
+    const activeSubs = await this.db
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.status, 'active'));
+
+    for (const sub of activeSubs) {
+      if (sub.nextRunAt.getTime() <= now) {
+        const [customer, address] = await Promise.all([
+          this.getUserById(sub.customerId),
+          this.getAddressById(sub.addressId),
+        ]);
+        if (customer && address) {
+          await this.createBooking({
+            customer,
+            idempotencyKey: `sub_${sub.id}_${sub.nextRunAt.toISOString()}`,
+            mode: 'recurring',
+            zoneId: sub.zoneId,
+            address,
+            items: sub.items,
+            scheduledStartIso: sub.nextRunAt.toISOString(),
+            scheduledSlotLabel: `Repeat (${sub.preferredTimeSlot})`,
+            paymentMethod: 'pay_after_service',
+            preferredPartnerId: sub.preferredPartnerId ?? undefined,
+            genderPreference: 'any',
+          });
+          const nextDate = computeNextSubscriptionRun(
+            sub.cadence as SubscriptionRecord['cadence'],
+            sub.repeatDays ?? [],
+            new Date(now)
+          );
+          await this.db
+            .update(subscriptions)
+            .set({ nextRunAt: nextDate })
+            .where(eq(subscriptions.id, sub.id));
+          generatedSubscriptions += 1;
+        }
+      }
+    }
+
+    return { timedOutBookings, generatedSubscriptions };
   }
 
   async recordWebhookEvent(eventId: string): Promise<boolean> {

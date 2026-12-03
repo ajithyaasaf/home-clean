@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from './components/AppIcon';
 import {
@@ -19,16 +20,21 @@ import type {
   ActiveBooking,
   AddressItem,
   ChatMessage,
+  LanguageCode,
   MainTab,
   PlaceSuggestion,
   ServiceCategoryMeta,
   ServiceItem,
   SubScreen,
   UserProfile,
+  ZoneItem,
 } from './types';
 import { HomeScreen } from './screens/HomeScreen';
 import { CategoryPlanScreen } from './screens/CategoryPlanScreen';
-import { ScheduleCheckoutScreen } from './screens/ScheduleCheckoutScreen';
+import {
+  ScheduleCheckoutScreen,
+  computeScheduledSlot,
+} from './screens/ScheduleCheckoutScreen';
 import { BookingProgressScreen } from './screens/BookingProgressScreen';
 import { BookingsScreen } from './screens/BookingsScreen';
 import { OnboardingScreen } from './screens/OnboardingScreen';
@@ -39,7 +45,41 @@ import {
 } from './screens/HelpAndProfileScreens';
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8787';
+const SESSION_KEY = 'hc_customer_session_v1';
 const C = designTokens.colors;
+
+const DEFAULT_ZONES: ZoneItem[] = [
+  {
+    id: 'zone_chn_velachery',
+    city: 'Chennai',
+    name: 'Velachery & Taramani',
+    centerLat: 12.9756,
+    centerLng: 80.2207,
+    radiusKm: 4.5,
+    isInstantEnabled: true,
+    surgeMultiplier: 1.0,
+  },
+  {
+    id: 'zone_chn_annanagar',
+    city: 'Chennai',
+    name: 'Anna Nagar & Kilpauk',
+    centerLat: 13.085,
+    centerLng: 80.2101,
+    radiusKm: 4.5,
+    isInstantEnabled: true,
+    surgeMultiplier: 1.0,
+  },
+  {
+    id: 'zone_cbe_rspuram',
+    city: 'Coimbatore',
+    name: 'RS Puram & Race Course',
+    centerLat: 11.0086,
+    centerLng: 76.9502,
+    radiusKm: 4.5,
+    isInstantEnabled: true,
+    surgeMultiplier: 1.0,
+  },
+];
 
 const DEFAULT_SERVICES: ServiceItem[] = [
   {
@@ -92,6 +132,10 @@ const DEFAULT_SERVICES: ServiceItem[] = [
   },
 ];
 
+function approxDistSq(lat1: number, lng1: number, lat2: number, lng2: number) {
+  return (lat1 - lat2) ** 2 + (lng1 - lng2) ** 2;
+}
+
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean; message: string }
@@ -137,7 +181,6 @@ export default function App() {
 }
 
 function AppInner() {
-  // Auth state (Guest-first browsing; OTP modal opens when confirming booking or signing in)
   const [token, setToken] = useState<string | null>(null);
   const [phone, setPhone] = useState('9840099999');
   const [otp, setOtp] = useState('123456');
@@ -145,19 +188,19 @@ function AppInner() {
   const [loginModalVisible, setLoginModalVisible] = useState(false);
   const [pendingCheckoutAfterLogin, setPendingCheckoutAfterLogin] = useState(false);
 
-  // Navigation state
   const [tab, setTab] = useState<MainTab>('home');
   const [subScreen, setSubScreen] = useState<SubScreen>('onboarding');
+  const [language, setLanguage] = useState<LanguageCode>('en');
   const [selectedCategory, setSelectedCategory] = useState<ServiceCategoryMeta | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile>({
-    name: 'Ajith Kumar',
+    name: 'Customer',
     phone: '9840099999',
-    email: 'ajith@example.com',
+    email: '',
     whatsappOptIn: true,
-    walletBalancePaise: 25000,
+    walletBalancePaise: 0,
   });
 
-  // Catalog & Cart
+  const [zones, setZones] = useState<ZoneItem[]>(DEFAULT_ZONES);
   const [services, setServices] = useState<ServiceItem[]>(DEFAULT_SERVICES);
   const [cart, setCart] = useState<Record<string, number>>({ svc_sweep_mop: 1 });
   const [mode, setMode] = useState<BookingMode>('scheduled');
@@ -166,30 +209,30 @@ function AppInner() {
   const [repeatDays, setRepeatDays] = useState<string[]>(['Mon', 'Wed', 'Fri']);
   const [promoCode, setPromoCode] = useState('');
   const [instructions, setInstructions] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'pay_after_service'>('upi');
+  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'pay_after_service'>('pay_after_service');
 
-  // Addresses
   const [addresses, setAddresses] = useState<AddressItem[]>([
     {
       id: 'addr_demo_1',
-      label: 'Home',
-      fullAddress: 'Ceebros Park, Velachery, Chennai',
+      label: 'Velachery',
+      fullAddress: 'Flat 3B, Ceebros Park, Velachery Main Rd, Chennai',
       apartmentGateNote: 'Use Gate 2, tell security HomeClean',
       lat: 12.976,
       lng: 80.221,
+      zoneId: 'zone_chn_velachery',
     },
   ]);
   const [selectedAddressId, setSelectedAddressId] = useState('addr_demo_1');
   const [placeQuery, setPlaceQuery] = useState('');
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
 
-  // Bookings & Live Tracking
   const [bookings, setBookings] = useState<ActiveBooking[]>([]);
   const [activeBooking, setActiveBooking] = useState<ActiveBooking | null>(null);
   const [proCoords, setProCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [liveEtaMin, setLiveEtaMin] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
+  const [sosFeedback, setSosFeedback] = useState<string | null>(null);
   const [stars, setStars] = useState(5);
   const [tipRupees, setTipRupees] = useState(20);
   const [busy, setBusy] = useState(false);
@@ -197,6 +240,27 @@ function AppInner() {
 
   const currentAddress = addresses.find((a) => a.id === selectedAddressId) ?? addresses[0]!;
 
+  const activeZone = useMemo(() => {
+    if (zones.length === 0) return null;
+    if (currentAddress.zoneId) {
+      const exact = zones.find((z) => z.id === currentAddress.zoneId);
+      if (exact) return exact;
+    }
+    return [...zones].sort(
+      (a, b) =>
+        approxDistSq(currentAddress.lat, currentAddress.lng, a.centerLat, a.centerLng) -
+        approxDistSq(currentAddress.lat, currentAddress.lng, b.centerLat, b.centerLng)
+    )[0] ?? null;
+  }, [zones, currentAddress]);
+
+  // If current zone disables instant dispatch, default away from instant
+  useEffect(() => {
+    if (activeZone && !activeZone.isInstantEnabled && mode === 'instant') {
+      setMode('scheduled');
+    }
+  }, [activeZone, mode]);
+
+  // Bootstrap catalog, zones, and restored session
   useEffect(() => {
     fetch(`${API_BASE}/v1/catalog/services`)
       .then((r) => r.json())
@@ -204,7 +268,75 @@ function AppInner() {
         if (d.services && d.services.length > 0) setServices(d.services);
       })
       .catch(() => {});
+
+    fetch(`${API_BASE}/v1/catalog/zones`)
+      .then((r) => r.json())
+      .then((d: { zones?: ZoneItem[] }) => {
+        if (d.zones && d.zones.length > 0) setZones(d.zones);
+      })
+      .catch(() => {});
+
+    AsyncStorage.getItem(SESSION_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as { token?: string; phone?: string; language?: LanguageCode };
+        if (parsed.language) setLanguage(parsed.language);
+        if (parsed.phone) setPhone(parsed.phone);
+        if (parsed.token) {
+          setToken(parsed.token);
+          setSubScreen('none');
+          void hydrateAuthenticatedState(parsed.token);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  async function hydrateAuthenticatedState(authToken: string) {
+    try {
+      const [meRes, bkRes] = await Promise.all([
+        fetch(`${API_BASE}/v1/me`, { headers: { Authorization: `Bearer ${authToken}` } }),
+        fetch(`${API_BASE}/v1/bookings`, { headers: { Authorization: `Bearer ${authToken}` } }),
+      ]);
+
+      if (meRes.status === 401) {
+        await handleLogout();
+        return;
+      }
+
+      if (meRes.ok) {
+        const meJson = (await meRes.json()) as {
+          user?: { name: string; phone: string; email?: string; whatsappOptIn: boolean; preferredPartnerId?: string };
+          addresses?: AddressItem[];
+        };
+        if (meJson.user) {
+          setUserProfile((prev) => ({
+            ...prev,
+            name: meJson.user!.name,
+            phone: meJson.user!.phone,
+            email: meJson.user!.email ?? '',
+            whatsappOptIn: meJson.user!.whatsappOptIn,
+            preferredPartnerId: meJson.user!.preferredPartnerId,
+          }));
+        }
+        if (meJson.addresses && meJson.addresses.length > 0) {
+          setAddresses((prev) => {
+            const unsavedCustom = prev.filter((a) => a.unsaved);
+            return [...unsavedCustom, ...meJson.addresses!];
+          });
+          setSelectedAddressId((curr) =>
+            curr.startsWith('unsaved_') ? curr : meJson.addresses![0]!.id
+          );
+        }
+      }
+
+      if (bkRes.ok) {
+        const bkJson = (await bkRes.json()) as { bookings?: ActiveBooking[] };
+        if (bkJson.bookings) setBookings(bkJson.bookings);
+      }
+    } catch {
+      // keep existing UI state if offline
+    }
+  }
 
   useEffect(() => {
     if (!activeBooking || !token) return;
@@ -212,10 +344,7 @@ function AppInner() {
       fetch(`${API_BASE}/v1/bookings/${activeBooking.id}/live`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-        .then(async (r) => {
-          if (!r.ok) return null;
-          return r.json();
-        })
+        .then(async (r) => (r.ok ? r.json() : null))
         .then(
           (
             d: {
@@ -225,7 +354,7 @@ function AppInner() {
             } | null
           ) => {
             if (!d) return;
-            if (d.booking && d.booking.id) setActiveBooking(d.booking);
+            if (d.booking?.id) setActiveBooking(d.booking);
             if (d.partnerLocation) setProCoords(d.partnerLocation);
             if (d.eta) setLiveEtaMin(d.eta.durationMinutes);
           }
@@ -235,10 +364,7 @@ function AppInner() {
       fetch(`${API_BASE}/v1/bookings/${activeBooking.id}/messages`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-        .then(async (r) => {
-          if (!r.ok) return null;
-          return r.json();
-        })
+        .then(async (r) => (r.ok ? r.json() : null))
         .then((d: { messages?: ChatMessage[] } | null) => {
           if (d?.messages) setMessages(d.messages);
         })
@@ -274,7 +400,12 @@ function AppInner() {
     const totalCount = items.reduce((acc, x) => acc + x.quantity, 0);
     const quote =
       items.length > 0
-        ? calculateBookingQuote({ mode, items, promoCode: promoCode || undefined })
+        ? calculateBookingQuote({
+            mode,
+            items,
+            surgeMultiplier: activeZone?.surgeMultiplier ?? 1,
+            promoCode: promoCode || undefined,
+          })
         : null;
 
     return {
@@ -283,7 +414,7 @@ function AppInner() {
       primaryService: items[0]?.service ?? null,
       quote,
     };
-  }, [cart, mode, promoCode, services]);
+  }, [cart, mode, promoCode, services, activeZone]);
 
   function updateQty(serviceId: string, delta: number) {
     setCart((prev) => ({
@@ -296,6 +427,31 @@ function AppInner() {
     setRepeatDays((prev) =>
       prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
     );
+  }
+
+  async function persistAddressIfUnsaved(authToken: string, addr: AddressItem): Promise<string> {
+    if (!addr.unsaved) return addr.id;
+    const res = await fetch(`${API_BASE}/v1/addresses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
+        label: addr.label.slice(0, 32),
+        fullAddress: addr.fullAddress,
+        apartmentGateNote: addr.apartmentGateNote,
+        lat: addr.lat,
+        lng: addr.lng,
+      }),
+    });
+    if (!res.ok) return addr.id;
+    const json = (await res.json()) as { address?: AddressItem };
+    if (!json.address) return addr.id;
+    const saved: AddressItem = { ...json.address, zoneId: addr.zoneId, unsaved: false };
+    setAddresses((prev) => prev.map((a) => (a.id === addr.id ? saved : a)));
+    setSelectedAddressId(saved.id);
+    return saved.id;
   }
 
   async function handleLoginSubmit() {
@@ -319,17 +475,24 @@ function AppInner() {
       }
       setToken(json.token);
       setLoginModalVisible(false);
-      await refreshBookings(json.token);
+      await AsyncStorage.setItem(SESSION_KEY, JSON.stringify({ token: json.token, phone, language }));
+      await hydrateAuthenticatedState(json.token);
 
       if (pendingCheckoutAfterLogin) {
         setPendingCheckoutAfterLogin(false);
         await submitBookingWithToken(json.token);
       }
     } catch {
-      setAuthError('Cannot reach API at localhost:8787. Start Backend API first.');
+      setAuthError(`Cannot reach API at ${API_BASE}. Check connection.`);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleLogout() {
+    setToken(null);
+    setBookings([]);
+    await AsyncStorage.removeItem(SESSION_KEY);
   }
 
   async function submitBookingWithToken(authToken: string) {
@@ -343,6 +506,13 @@ function AppInner() {
     }));
 
     try {
+      const targetAddressId = await persistAddressIfUnsaved(authToken, currentAddress);
+      const targetZoneId = activeZone?.id ?? 'zone_chn_velachery';
+      const slotInfo =
+        mode === 'instant'
+          ? { scheduledStartIso: new Date().toISOString(), scheduledSlotLabel: 'Instant 15-min' }
+          : computeScheduledSlot(selectedDateIdx, selectedSlot);
+
       if (mode === 'recurring') {
         await fetch(`${API_BASE}/v1/subscriptions`, {
           method: 'POST',
@@ -351,10 +521,11 @@ function AppInner() {
             Authorization: `Bearer ${authToken}`,
           },
           body: JSON.stringify({
-            zoneId: 'zone_chn_velachery',
-            addressId: selectedAddressId,
+            zoneId: targetZoneId,
+            addressId: targetAddressId,
             items,
             cadence: 'weekly',
+            repeatDays,
             preferredTimeSlot: selectedSlot,
           }),
         });
@@ -369,10 +540,13 @@ function AppInner() {
         body: JSON.stringify({
           idempotencyKey: `idem_${Date.now()}`,
           mode,
-          zoneId: 'zone_chn_velachery',
-          addressId: selectedAddressId,
+          zoneId: targetZoneId,
+          addressId: targetAddressId,
           items,
+          scheduledStartIso: slotInfo.scheduledStartIso,
+          scheduledSlotLabel: slotInfo.scheduledSlotLabel,
           paymentMethod,
+          preferredPartnerId: userProfile.preferredPartnerId,
           instructions: instructions || undefined,
           promoCode: promoCode || undefined,
         }),
@@ -409,6 +583,29 @@ function AppInner() {
     void submitBookingWithToken(token);
   }
 
+  async function handleSaveProfile(patch: Partial<UserProfile>): Promise<boolean> {
+    if (!token) return false;
+    try {
+      const res = await fetch(`${API_BASE}/v1/me`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.email !== undefined ? { email: patch.email } : {}),
+          ...(patch.whatsappOptIn !== undefined ? { whatsappOptIn: patch.whatsappOptIn } : {}),
+        }),
+      });
+      if (!res.ok) return false;
+      setUserProfile((prev) => ({ ...prev, ...patch }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function handlePlaceSearch(text: string) {
     setPlaceQuery(text);
     if (text.trim().length < 2) {
@@ -416,9 +613,7 @@ function AppInner() {
       return;
     }
     try {
-      const res = await fetch(
-        `${API_BASE}/v1/maps/autocomplete?input=${encodeURIComponent(text)}`
-      );
+      const res = await fetch(`${API_BASE}/v1/maps/autocomplete?input=${encodeURIComponent(text)}`);
       const json = (await res.json()) as { suggestions?: PlaceSuggestion[] };
       setSuggestions(json.suggestions ?? []);
     } catch {
@@ -438,11 +633,7 @@ function AppInner() {
       const detJson = (await detRes.json()) as {
         location?: { formattedAddress: string; lat: number; lng: number };
       };
-      const loc = detJson.location ?? {
-        formattedAddress: place.description,
-        lat: 12.976,
-        lng: 80.221,
-      };
+      const loc = detJson.location ?? { formattedAddress: place.description, lat: 12.976, lng: 80.221 };
       const saveRes = await fetch(`${API_BASE}/v1/addresses`, {
         method: 'POST',
         headers: {
@@ -495,7 +686,7 @@ function AppInner() {
       return;
     }
     try {
-      await fetch(`${API_BASE}/v1/sos`, {
+      const res = await fetch(`${API_BASE}/v1/sos`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -503,12 +694,20 @@ function AppInner() {
         },
         body: JSON.stringify({
           bookingId: activeBooking?.id,
+          lat: currentAddress.lat,
+          lng: currentAddress.lng,
           note: 'Customer triggered SOS alert from HomeClean app',
         }),
       });
+      setSosFeedback(
+        res.ok
+          ? 'SOS alert dispatched to Ops Command Center.'
+          : 'Could not reach SOS server — call +91 44 4000 1234 immediately.'
+      );
     } catch {
-      // ignore
+      setSosFeedback('Network error — please call +91 44 4000 1234 directly.');
     }
+    setTimeout(() => setSosFeedback(null), 5000);
   }
 
   async function handleCancelBooking() {
@@ -553,28 +752,42 @@ function AppInner() {
     void refreshBookings(token);
   }
 
-  // Render full-screen sub-views (Onboarding, Category Plan, Date & Time Checkout, Booking in Progress)
+  const activeBookingsCount = bookings.filter(
+    (b) => !['COMPLETED', 'RATED', 'CANCELLED', 'NO_PRO_FOUND'].includes(b.status)
+  ).length;
+  const completedBookingsCount = bookings.filter(
+    (b) => b.status === 'COMPLETED' || b.status === 'RATED'
+  ).length;
+
   if (subScreen === 'onboarding') {
     return (
       <SafeAreaView style={styles.container}>
         <StatusBar style="dark" />
         <OnboardingScreen
+          zones={zones}
+          onDetectGpsZone={async ({ lat, lng }) => {
+            const res = await fetch(`${API_BASE}/v1/catalog/zones?lat=${lat}&lng=${lng}`);
+            const json = (await res.json()) as { matchedZone?: ZoneItem | null };
+            return json.matchedZone ?? null;
+          }}
           onSelectZone={(zone) => {
-            const newAddrId = zone.id === 'zone_chn_velachery' ? 'addr_demo_1' : `addr_${zone.id}`;
-            const existing = addresses.find((a) => a.id === newAddrId);
-            if (!existing) {
-              setAddresses((prev) => [
-                {
-                  id: newAddrId,
-                  label: zone.name,
-                  fullAddress: zone.address,
-                  lat: zone.lat,
-                  lng: zone.lng,
-                },
-                ...prev,
-              ]);
+            if (zone.id === 'zone_chn_velachery' && addresses.some((a) => a.id === 'addr_demo_1')) {
+              setSelectedAddressId('addr_demo_1');
+            } else {
+              const tempId = `unsaved_${zone.id}`;
+              const newAddr: AddressItem = {
+                id: tempId,
+                label: zone.name.slice(0, 24),
+                fullAddress: zone.address,
+                lat: zone.lat,
+                lng: zone.lng,
+                zoneId: zone.id,
+                unsaved: true,
+              };
+              setAddresses((prev) => [newAddr, ...prev.filter((a) => a.id !== tempId)]);
+              setSelectedAddressId(tempId);
+              if (token) void persistAddressIfUnsaved(token, newAddr);
             }
-            setSelectedAddressId(newAddrId);
             setSubScreen('none');
           }}
           onSkip={() => setSubScreen('none')}
@@ -594,6 +807,7 @@ function AppInner() {
           liveEtaMin={liveEtaMin}
           messages={messages}
           chatText={chatText}
+          sosFeedback={sosFeedback}
           onChangeChatText={setChatText}
           onSendMessage={() => void handleSendMessage()}
           onTriggerSos={() => void handleTriggerSos()}
@@ -632,6 +846,7 @@ function AppInner() {
           paymentMethod={paymentMethod}
           onChangePaymentMethod={setPaymentMethod}
           currentAddress={currentAddress}
+          activeZone={activeZone}
           onChangeAddress={() => {
             setSubScreen('none');
             setTab('profile');
@@ -680,7 +895,7 @@ function AppInner() {
     );
   }
 
-  // Main 4-tab view (Home, Bookings, Help, Profile)
+  const isTa = language === 'ta';
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar style="dark" />
@@ -688,6 +903,8 @@ function AppInner() {
       {tab === 'home' ? (
         <HomeScreen
           currentAddress={currentAddress}
+          language={language}
+          activeBookingsCount={activeBookingsCount}
           onPressAddress={() => setSubScreen('onboarding')}
           onSelectCategory={(cat) => {
             setSelectedCategory(cat);
@@ -712,13 +929,22 @@ function AppInner() {
           }}
         />
       ) : tab === 'help' ? (
-        <HelpScreen onTriggerSos={() => void handleTriggerSos()} />
+        <HelpScreen onTriggerSos={() => void handleTriggerSos()} sosFeedback={sosFeedback} />
       ) : (
         <ProfileScreen
           token={token}
           phone={phone}
+          language={language}
+          onChangeLanguage={(lang) => {
+            setLanguage(lang);
+            if (token) {
+              void AsyncStorage.setItem(SESSION_KEY, JSON.stringify({ token, phone, language: lang }));
+            }
+          }}
+          activeZone={activeZone}
           profile={userProfile}
-          onUpdateProfile={(patch) => setUserProfile((prev) => ({ ...prev, ...patch }))}
+          completedBookingsCount={completedBookingsCount}
+          onSaveProfile={handleSaveProfile}
           addresses={addresses}
           selectedAddressId={selectedAddressId}
           onSelectAddress={(id) => {
@@ -730,21 +956,17 @@ function AppInner() {
           onPlaceSearch={(t) => void handlePlaceSearch(t)}
           onSelectPlace={(p) => void handleSelectPlace(p)}
           onOpenLogin={() => setLoginModalVisible(true)}
-          onLogout={() => {
-            setToken(null);
-            setBookings([]);
-          }}
+          onLogout={() => void handleLogout()}
         />
       )}
 
-      {/* 4-Tab Bottom Navigation Bar */}
       <View style={styles.bottomNav}>
         {(
           [
-            { id: 'home', label: 'Home', icon: 'home', iconOutline: 'home-outline' },
-            { id: 'bookings', label: 'Bookings', icon: 'calendar', iconOutline: 'calendar-outline' },
-            { id: 'help', label: 'Help', icon: 'help-circle', iconOutline: 'help-circle-outline' },
-            { id: 'profile', label: 'Profile', icon: 'person', iconOutline: 'person-outline' },
+            { id: 'home', label: isTa ? 'முகப்பு' : 'Home', icon: 'home', iconOutline: 'home-outline' },
+            { id: 'bookings', label: isTa ? 'பதிவுகள்' : 'Bookings', icon: 'calendar', iconOutline: 'calendar-outline' },
+            { id: 'help', label: isTa ? 'உதவி' : 'Help', icon: 'help-circle', iconOutline: 'help-circle-outline' },
+            { id: 'profile', label: isTa ? 'சுயவிவரம்' : 'Profile', icon: 'person', iconOutline: 'person-outline' },
           ] as const
         ).map((item) => {
           const active = tab === item.id;
@@ -760,9 +982,7 @@ function AppInner() {
                 size={22}
                 color={active ? C.brandPrimary : C.textMuted}
               />
-              <Text style={[styles.navLabel, active && styles.navLabelActive]}>
-                {item.label}
-              </Text>
+              <Text style={[styles.navLabel, active && styles.navLabelActive]}>{item.label}</Text>
             </TouchableOpacity>
           );
         })}
@@ -805,12 +1025,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingBottom: 10,
   },
-  navItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 3,
-  },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   navLabel: { fontSize: 11, fontWeight: '600', color: C.textMuted },
   navLabelActive: { color: C.brandPrimary, fontWeight: '800' },
 });

@@ -14,6 +14,9 @@ export const users = pgTable('users', {
   id: text('id').primaryKey(),
   phone: text('phone').notNull().unique(),
   name: text('name').notNull(),
+  email: text('email'),
+  whatsappOptIn: boolean('whatsapp_opt_in').notNull().default(true),
+  preferredPartnerId: text('preferred_partner_id'),
   role: text('role').notNull(), // 'customer' | 'partner' | 'admin'
   status: text('status').notNull().default('active'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -112,6 +115,7 @@ export const bookings = pgTable(
     mode: text('mode').notNull(), // 'instant' | 'scheduled' | 'recurring'
     status: text('status').notNull(),
     scheduledStart: timestamp('scheduled_start', { withTimezone: true }).notNull(),
+    scheduledSlotLabel: text('scheduled_slot_label'),
     estimatedDurationMin: integer('estimated_duration_min').notNull(),
     subtotalPaise: integer('subtotal_paise').notNull(),
     instantFeePaise: integer('instant_fee_paise').notNull().default(0),
@@ -124,6 +128,7 @@ export const bookings = pgTable(
     endOtp: text('end_otp').notNull(),
     instructions: text('instructions'),
     genderPreference: text('gender_preference').notNull().default('any'),
+    declinedPartnerIds: jsonb('declined_partner_ids').$type<string[]>().notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -218,6 +223,7 @@ export const subscriptions = pgTable('subscriptions', {
     .references(() => addresses.id),
   items: jsonb('items').$type<Array<{ serviceId: string; quantity: number }>>().notNull(),
   cadence: text('cadence').notNull(), // 'daily' | 'alternate_days' | 'weekly'
+  repeatDays: jsonb('repeat_days').$type<string[]>().notNull().default([]),
   preferredTimeSlot: text('preferred_time_slot').notNull(),
   status: text('status').notNull().default('active'), // 'active' | 'paused' | 'cancelled'
   nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
@@ -229,6 +235,7 @@ export const sosAlerts = pgTable('sos_alerts', {
   partnerId: text('partner_id')
     .notNull()
     .references(() => users.id),
+  reporterRole: text('reporter_role').notNull().default('partner'),
   bookingId: text('booking_id').references(() => bookings.id),
   lat: doublePrecision('lat').notNull(),
   lng: doublePrecision('lng').notNull(),

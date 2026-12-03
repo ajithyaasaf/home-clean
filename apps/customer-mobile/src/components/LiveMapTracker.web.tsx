@@ -20,12 +20,27 @@ export interface LiveMapTrackerProps {
   etaMinutes?: number;
 }
 
+function clamp(v: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, v));
+}
+
 export function LiveMapTracker({
   currentAddress,
+  proCoords,
   partnerName,
   etaMinutes = 11,
 }: LiveMapTrackerProps) {
-  const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${currentAddress.lat},${currentAddress.lng}`;
+  const safeHomeLat = Number.isFinite(Number(currentAddress?.lat)) ? Number(currentAddress.lat) : 12.976;
+  const safeHomeLng = Number.isFinite(Number(currentAddress?.lng)) ? Number(currentAddress.lng) : 80.221;
+  const proLat = Number.isFinite(Number(proCoords?.lat)) ? Number(proCoords?.lat) : safeHomeLat + 0.004;
+  const proLng = Number.isFinite(Number(proCoords?.lng)) ? Number(proCoords?.lng) : safeHomeLng + 0.005;
+
+  const topPct = clamp(34 - (proLat - safeHomeLat) * 2800, 18, 68);
+  const leftPct = clamp(26 + (proLng - safeHomeLng) * 2800, 16, 76);
+
+  const mapsUrl = proCoords
+    ? `https://www.google.com/maps/dir/?api=1&origin=${proLat},${proLng}&destination=${safeHomeLat},${safeHomeLng}`
+    : `https://www.google.com/maps/search/?api=1&query=${safeHomeLat},${safeHomeLng}`;
 
   return (
     <View style={styles.mapCard}>
@@ -35,16 +50,13 @@ export function LiveMapTracker({
       <View style={styles.roadV2} />
       <View style={styles.parkBlock} />
 
-      <View style={styles.routeSegment1} />
-      <View style={styles.routeSegment2} />
-
       <View style={styles.homePinWrap}>
         <View style={styles.homePinCircle}>
           <Ionicons name="home" size={16} color="#FFFFFF" />
         </View>
       </View>
 
-      <View style={styles.proPinWrap}>
+      <View style={[styles.proPinWrap, { top: `${topPct}%`, left: `${leftPct}%` }]}>
         <View style={styles.proPinBadge}>
           <Ionicons name="bicycle" size={18} color="#FFFFFF" />
         </View>
@@ -56,7 +68,9 @@ export function LiveMapTracker({
 
       <View style={styles.liveTag}>
         <View style={styles.liveDot} />
-        <Text style={styles.liveTagText}>{partnerName ?? 'Pro'} • Live</Text>
+        <Text style={styles.liveTagText}>
+          {partnerName ?? 'Matching Pro'} • Live ({proLat.toFixed(3)}, {proLng.toFixed(3)})
+        </Text>
       </View>
 
       <TouchableOpacity
@@ -126,27 +140,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#DCFCE7',
     opacity: 0.7,
   },
-  routeSegment1: {
-    position: 'absolute',
-    top: 50,
-    left: '26%',
-    width: 4,
-    height: 62,
-    backgroundColor: C.brandPrimary,
-    borderRadius: 2,
-  },
-  routeSegment2: {
-    position: 'absolute',
-    top: 108,
-    left: '26%',
-    width: '44%',
-    height: 4,
-    backgroundColor: C.brandPrimary,
-    borderRadius: 2,
-  },
   homePinWrap: {
     position: 'absolute',
-    top: 32,
+    top: '30%',
     left: '22%',
     alignItems: 'center',
   },
@@ -165,8 +161,6 @@ const styles = StyleSheet.create({
   },
   proPinWrap: {
     position: 'absolute',
-    top: 88,
-    right: '18%',
     alignItems: 'center',
   },
   proPinBadge: {

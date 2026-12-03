@@ -1,5 +1,7 @@
 import type { BookingMode } from '@home-clean/shared';
 
+export type LanguageCode = 'en' | 'ta';
+
 export interface ServiceItem {
   id: string;
   name: string;
@@ -9,6 +11,17 @@ export interface ServiceItem {
   estDurationMin: number;
 }
 
+export interface ZoneItem {
+  id: string;
+  city: string;
+  name: string;
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  isInstantEnabled: boolean;
+  surgeMultiplier: number;
+}
+
 export interface AddressItem {
   id: string;
   label: string;
@@ -16,18 +29,28 @@ export interface AddressItem {
   apartmentGateNote?: string;
   lat: number;
   lng: number;
+  zoneId?: string;
+  unsaved?: boolean;
 }
 
 export interface ActiveBooking {
   id: string;
   status: string;
   mode: BookingMode | string;
+  zoneId?: string;
+  partnerId?: string;
   partnerName?: string;
+  partnerPhone?: string;
+  partnerRatingAvg?: number;
+  partnerCompletedJobs?: number;
   etaMinutes?: number;
   startOtp: string;
   endOtp: string;
   totalPaise: number;
-  scheduledSlot?: string;
+  scheduledStart?: string;
+  scheduledSlotLabel?: string;
+  ratingStars?: number;
+  tipPaise?: number;
   address?: AddressItem;
   items?: Array<{ serviceId: string; serviceName?: string; quantity: number }>;
 }
@@ -54,6 +77,7 @@ export interface UserProfile {
   phone: string;
   email?: string;
   whatsappOptIn: boolean;
+  preferredPartnerId?: string;
   walletBalancePaise: number;
 }
 

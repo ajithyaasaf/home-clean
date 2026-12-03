@@ -6,7 +6,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
+  Lock,
+  LogOut,
   MapPin,
+  MessageSquare,
   Pencil,
   RefreshCw,
   Search,
@@ -32,6 +37,7 @@ interface OverviewResponse {
   sosAlerts?: Array<{
     id: string;
     partnerId: string;
+    reporterRole?: string;
     partnerName?: string;
     bookingId?: string;
     lat: number;
@@ -43,9 +49,11 @@ interface OverviewResponse {
   bookings: Array<{
     id: string;
     customerName: string;
+    partnerId?: string;
     partnerName?: string;
     mode: string;
     status: string;
+    scheduledSlotLabel?: string;
     totalPaise: number;
     etaMinutes?: number;
     address: { label: string; fullAddress: string };
@@ -56,6 +64,7 @@ interface OverviewResponse {
     name: string;
     phone: string;
     hubId: string;
+    hubName?: string;
     kycStatus: 'pending' | 'verified' | 'rejected';
     ratingAvg: number;
     completedJobs: number;
@@ -81,6 +90,37 @@ interface OverviewResponse {
   }>;
 }
 
+interface BookingDetailsPayload {
+  booking: {
+    id: string;
+    customerName: string;
+    partnerName?: string;
+    status: string;
+    startOtp: string;
+    endOtp: string;
+    instructions?: string;
+    scheduledSlotLabel?: string;
+    scheduledStart: string;
+    address: { fullAddress: string };
+  };
+  events: Array<{
+    id: string;
+    fromStatus?: string;
+    toStatus: string;
+    actorId: string;
+    note?: string;
+    createdAt: string;
+  }>;
+  messages: Array<{
+    id: string;
+    senderRole: string;
+    body: string;
+    createdAt: string;
+  }>;
+}
+
+const TOKEN_STORAGE_KEY = 'hc_admin_token_v1';
+
 function getApiBase(): string {
   if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
   if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
@@ -89,117 +129,33 @@ function getApiBase(): string {
   return 'https://home-clean-api.ajithkannan-ga.workers.dev';
 }
 
-const FALLBACK_DATA: OverviewResponse = {
-  metrics: {
-    totalBookings: 2,
-    activeBookings: 2,
-    onlinePartners: 3,
-    pendingKyc: 1,
-    totalRevenuePaise: 52300,
-  },
-  bookings: [
-    {
-      id: 'bk_demo_101',
-      customerName: 'Karthik S',
-      partnerName: 'Lakshmi Devi',
-      mode: 'instant',
-      status: 'EN_ROUTE',
-      totalPaise: 29264,
-      etaMinutes: 9,
-      address: { label: 'Home', fullAddress: 'Ceebros Park, Velachery, Chennai' },
-      items: [
-        { serviceName: 'Sweeping & Mopping', quantity: 1 },
-        { serviceName: 'Utensil Cleaning', quantity: 1 },
-      ],
-    },
-  ],
-  partners: [
-    {
-      userId: 'usr_pro_1',
-      name: 'Lakshmi Devi',
-      phone: '9840011111',
-      hubId: 'hub_velachery_1',
-      kycStatus: 'verified',
-      ratingAvg: 4.9,
-      completedJobs: 142,
-      isOnline: true,
-    },
-    {
-      userId: 'usr_pro_4',
-      name: 'Meena K',
-      phone: '9840044444',
-      hubId: 'hub_velachery_1',
-      kycStatus: 'pending',
-      ratingAvg: 4.7,
-      completedJobs: 0,
-      isOnline: false,
-    },
-  ],
-  zones: [
-    {
-      id: 'zone_chn_velachery',
-      city: 'Chennai',
-      name: 'Velachery & Taramani',
-      radiusKm: 4.5,
-      isInstantEnabled: true,
-      surgeMultiplier: 1.0,
-    },
-    {
-      id: 'zone_cbe_rspuram',
-      city: 'Coimbatore',
-      name: 'RS Puram & Race Course',
-      radiusKm: 4.5,
-      isInstantEnabled: true,
-      surgeMultiplier: 1.0,
-    },
-  ],
-  services: [
-    {
-      id: 'svc_sweep_mop',
-      slug: 'sweeping-mopping',
-      name: 'Sweeping & Mopping',
-      description: 'Thorough floor sweeping & mopping.',
-      category: 'cleaning',
-      basePricePaise: 14900,
-      estDurationMin: 45,
-      isActive: true,
-    },
-    {
-      id: 'svc_utensils',
-      slug: 'utensil-cleaning',
-      name: 'Utensil Cleaning',
-      description: 'Dishwashing & kitchen counter wipe-down.',
-      category: 'kitchen',
-      basePricePaise: 9900,
-      estDurationMin: 30,
-      isActive: true,
-    },
-  ],
-};
-
-type TabKey = 'dispatch' | 'partners' | 'services' | 'zones';
+type TabKey = 'dispatch' | 'partners' | 'services' | 'zones' | 'sos';
 type BookingFilter = 'all' | 'active' | 'completed' | 'cancelled';
 type PartnerFilter = 'all' | 'pending' | 'verified' | 'online';
 
-const ACTIVE_STATUSES = ['MATCHING', 'ASSIGNED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'];
+const ACTIVE_STATUSES = ['MATCHING', 'ASSIGNED', 'REASSIGNING', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'];
 
 export default function AdminDashboardPage() {
   const apiBase = useMemo(() => getApiBase(), []);
-  const [data, setData] = useState<OverviewResponse>(FALLBACK_DATA);
+  const [token, setToken] = useState<string | null>(null);
+  const [authPhone, setAuthPhone] = useState('9000000000');
+  const [authOtp, setAuthOtp] = useState('123456');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [data, setData] = useState<OverviewResponse | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('dispatch');
-  const [connected, setConnected] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Dispatch filters
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingFilter, setBookingFilter] = useState<BookingFilter>('all');
+  const [inspectedBooking, setInspectedBooking] = useState<BookingDetailsPayload | null>(null);
 
-  // Partner filter
   const [partnerFilter, setPartnerFilter] = useState<PartnerFilter>('all');
 
-  // Add/Edit service form
   const [newSvcName, setNewSvcName] = useState('');
   const [newSvcCategory, setNewSvcCategory] = useState('cleaning');
   const [newSvcPriceRupees, setNewSvcPriceRupees] = useState('149');
@@ -207,42 +163,122 @@ export default function AdminDashboardPage() {
   const [editingSvcId, setEditingSvcId] = useState<string | null>(null);
   const [editPriceRupees, setEditPriceRupees] = useState('');
   const [editMinutes, setEditMinutes] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (saved) setToken(saved);
+  }, []);
 
   function showToast(msg: string) {
     setToast(msg);
-    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3000);
+    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
+  }
+
+  function handleSignOut() {
+    setToken(null);
+    setData(null);
+    setInspectedBooking(null);
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  }
+
+  async function adminFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const res = await fetch(`${apiBase}${path}`, { ...init, headers, cache: 'no-store' });
+    if (res.status === 401 || res.status === 403) {
+      handleSignOut();
+      setAuthError('Admin session expired or insufficient permissions. Please sign in.');
+    }
+    return res;
   }
 
   async function refreshOverview(silent = false) {
+    if (!token) return;
     if (!silent) setLoading(true);
     try {
-      const res = await fetch(`${apiBase}/v1/admin/overview`, { cache: 'no-store' });
-      if (!res.ok) throw new Error('API unavailable');
+      const res = await adminFetch('/v1/admin/overview');
+      if (!res.ok) {
+        setApiError(`API error (${res.status}) at ${apiBase}`);
+        return;
+      }
       const json = (await res.json()) as OverviewResponse;
       setData(json);
-      setConnected(true);
+      setApiError(null);
     } catch {
-      setConnected(false);
+      setApiError(`Cannot reach API at ${apiBase}`);
     } finally {
       if (!silent) setLoading(false);
     }
   }
 
   useEffect(() => {
+    if (!token) return;
     void refreshOverview();
-  }, [apiBase]);
+  }, [token, apiBase]);
 
   useEffect(() => {
-    if (!autoRefresh) return;
+    if (!token || !autoRefresh) return;
     const timer = setInterval(() => void refreshOverview(true), 10000);
     return () => clearInterval(timer);
-  }, [autoRefresh, apiBase]);
+  }, [token, autoRefresh, apiBase]);
+
+  async function handleAdminSignIn(e: React.FormEvent) {
+    e.preventDefault();
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await fetch(`${apiBase}/v1/auth/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: authPhone, role: 'admin' }),
+      });
+      const res = await fetch(`${apiBase}/v1/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: authPhone, otp: authOtp, role: 'admin' }),
+      });
+      const json = (await res.json()) as { token?: string; user?: { role: string }; error?: string };
+      if (!res.ok || !json.token) {
+        setAuthError(json.error ?? 'Invalid Admin login');
+        return;
+      }
+      if (json.user?.role !== 'admin') {
+        setAuthError('This phone is not an admin account.');
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, json.token);
+      }
+      setToken(json.token);
+    } catch {
+      setAuthError(`Cannot connect to API at ${apiBase}`);
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function handleInspectBooking(bookingId: string) {
+    try {
+      const res = await adminFetch(`/v1/admin/bookings/${bookingId}/details`);
+      if (!res.ok) return;
+      const json = (await res.json()) as BookingDetailsPayload;
+      setInspectedBooking(json);
+    } catch {
+      showToast('Failed to load booking timeline');
+    }
+  }
 
   async function handleKycUpdate(userId: string, kycStatus: 'verified' | 'rejected') {
     try {
-      const res = await fetch(`${apiBase}/v1/admin/partners/${userId}/kyc`, {
+      const res = await adminFetch(`/v1/admin/partners/${userId}/kyc`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kycStatus }),
       });
       if (res.ok) showToast(`Partner KYC marked as ${kycStatus}`);
@@ -257,9 +293,8 @@ export default function AdminDashboardPage() {
     patch: { isInstantEnabled?: boolean; surgeMultiplier?: number }
   ) {
     try {
-      const res = await fetch(`${apiBase}/v1/admin/zones/${zoneId}`, {
+      const res = await adminFetch(`/v1/admin/zones/${zoneId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
       if (res.ok) showToast('Zone configuration updated');
@@ -272,9 +307,8 @@ export default function AdminDashboardPage() {
   async function handleReassignBooking(bookingId: string, partnerId: string) {
     if (!partnerId) return;
     try {
-      const res = await fetch(`${apiBase}/v1/admin/bookings/${bookingId}/reassign`, {
+      const res = await adminFetch(`/v1/admin/bookings/${bookingId}/reassign`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ partnerId }),
       });
       if (res.ok) showToast(`Booking ${bookingId} reassigned`);
@@ -286,7 +320,7 @@ export default function AdminDashboardPage() {
 
   async function handleCancelBooking(bookingId: string) {
     try {
-      const res = await fetch(`${apiBase}/v1/admin/bookings/${bookingId}/cancel`, {
+      const res = await adminFetch(`/v1/admin/bookings/${bookingId}/cancel`, {
         method: 'POST',
       });
       if (res.ok) showToast(`Booking ${bookingId} cancelled`);
@@ -298,11 +332,25 @@ export default function AdminDashboardPage() {
 
   async function handleResolveSos(alertId: string) {
     try {
-      const res = await fetch(`${apiBase}/v1/admin/sos/${alertId}/resolve`, { method: 'PATCH' });
+      const res = await adminFetch(`/v1/admin/sos/${alertId}/resolve`, { method: 'PATCH' });
       if (res.ok) showToast('SOS alert resolved');
       await refreshOverview();
     } catch {
       showToast('Failed to resolve SOS');
+    }
+  }
+
+  async function handleRunSweep() {
+    try {
+      const res = await adminFetch('/v1/admin/sweep', { method: 'POST' });
+      if (!res.ok) return;
+      const json = (await res.json()) as { timedOutBookings: number; generatedSubscriptions: number };
+      showToast(
+        `Sweep: ${json.timedOutBookings} timed out, ${json.generatedSubscriptions} repeat jobs`
+      );
+      await refreshOverview();
+    } catch {
+      showToast('Sweep failed');
     }
   }
 
@@ -314,9 +362,8 @@ export default function AdminDashboardPage() {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-');
     try {
-      const res = await fetch(`${apiBase}/v1/admin/services`, {
+      const res = await adminFetch('/v1/admin/services', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           slug,
           name: newSvcName.trim(),
@@ -336,21 +383,23 @@ export default function AdminDashboardPage() {
     }
   }
 
-  async function handleSaveServiceEdit(svc: OverviewResponse['services'][number]) {
+  async function upsertExistingService(
+    svc: OverviewResponse['services'][number],
+    patch: Partial<{ basePricePaise: number; estDurationMin: number; description: string; isActive: boolean }>
+  ) {
     const slug = svc.slug ?? svc.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     try {
-      const res = await fetch(`${apiBase}/v1/admin/services`, {
+      const res = await adminFetch('/v1/admin/services', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           slug,
           name: svc.name,
-          description: svc.description ?? 'Updated from Ops Dashboard',
+          description: patch.description ?? svc.description ?? 'Updated from Ops Dashboard',
           category: svc.category,
-          basePricePaise: Math.max(1000, Math.round(Number(editPriceRupees || 149) * 100)),
-          estDurationMin: Math.max(15, Number(editMinutes || 45)),
+          basePricePaise: patch.basePricePaise ?? svc.basePricePaise,
+          estDurationMin: patch.estDurationMin ?? svc.estDurationMin,
           iconName: 'sparkles',
-          isActive: svc.isActive,
+          isActive: patch.isActive ?? svc.isActive,
         }),
       });
       if (res.ok) showToast(`Updated ${svc.name}`);
@@ -362,6 +411,7 @@ export default function AdminDashboardPage() {
   }
 
   const filteredBookings = useMemo(() => {
+    if (!data) return [];
     const q = bookingSearch.trim().toLowerCase();
     return data.bookings.filter((b) => {
       const matchesFilter =
@@ -381,20 +431,79 @@ export default function AdminDashboardPage() {
         b.address.fullAddress.toLowerCase().includes(q)
       );
     });
-  }, [data.bookings, bookingFilter, bookingSearch]);
+  }, [data, bookingFilter, bookingSearch]);
 
   const filteredPartners = useMemo(() => {
+    if (!data) return [];
     return data.partners.filter((p) => {
       if (partnerFilter === 'pending') return p.kycStatus === 'pending';
       if (partnerFilter === 'verified') return p.kycStatus === 'verified';
       if (partnerFilter === 'online') return p.isOnline;
       return true;
     });
-  }, [data.partners, partnerFilter]);
+  }, [data, partnerFilter]);
+
+  // Authenticated Admin Login Gate
+  if (!token) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4">
+        <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-7 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0284C7] text-white">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-[#0F172A]">HomeClean Ops Sign In</h1>
+              <p className="text-xs text-[#64748B]">Authenticated Tamil Nadu Command Center</p>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleAdminSignIn(e)} className="mt-6 space-y-4">
+            <div>
+              <label className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+                Admin Mobile Number
+              </label>
+              <input
+                value={authPhone}
+                onChange={(e) => setAuthPhone(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-medium text-[#0F172A]"
+                placeholder="9000000000"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+                OTP (Dev: 123456)
+              </label>
+              <input
+                value={authOtp}
+                onChange={(e) => setAuthOtp(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-medium text-[#0F172A]"
+                placeholder="123456"
+              />
+            </div>
+
+            {authError && (
+              <div className="rounded-xl bg-[#FEE2E2] px-3 py-2 text-xs font-semibold text-[#DC2626]">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full rounded-xl bg-[#0284C7] py-2.5 text-sm font-semibold text-white transition hover:bg-[#0369A1] disabled:opacity-60"
+            >
+              {signingIn ? 'Signing In...' : 'Sign In to Command Center'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC]">
-      {/* Ocean Blue Operations Top Bar */}
       <header className="sticky top-0 z-20 border-b border-[#E2E8F0] bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-4">
           <div className="flex items-center gap-3">
@@ -407,7 +516,7 @@ export default function AdminDashboardPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {toast && (
               <span className="rounded-xl bg-[#E0F2FE] px-3 py-1.5 text-xs font-semibold text-[#0369A1]">
                 {toast}
@@ -415,13 +524,11 @@ export default function AdminDashboardPage() {
             )}
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-                connected
-                  ? 'bg-[#DCFCE7] text-[#16A34A]'
-                  : 'bg-[#FEF3C7] text-[#D97706]'
+                apiError ? 'bg-[#FEE2E2] text-[#DC2626]' : 'bg-[#DCFCE7] text-[#16A34A]'
               }`}
             >
-              <span className={`h-2 w-2 rounded-full ${connected ? 'bg-[#16A34A]' : 'bg-[#D97706]'}`} />
-              {connected ? `Live (${data.storage ?? 'API'})` : 'Demo Preview Mode'}
+              <span className={`h-2 w-2 rounded-full ${apiError ? 'bg-[#DC2626]' : 'bg-[#16A34A]'}`} />
+              {apiError ? 'API Error' : `Live (${data?.storage ?? 'loading'})`}
             </span>
             <button
               onClick={() => setAutoRefresh((p) => !p)}
@@ -434,26 +541,45 @@ export default function AdminDashboardPage() {
               {autoRefresh ? 'Auto-Sync: 10s' : 'Auto-Sync: Paused'}
             </button>
             <button
-              onClick={() => void refreshOverview()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm font-medium text-[#0F172A] transition hover:bg-[#F1F5F9]"
+              onClick={() => void handleRunSweep()}
+              className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              Run SLA Sweep
+            </button>
+            <button
+              onClick={() => void refreshOverview()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
+            </button>
+            <button
+              onClick={handleSignOut}
+              title="Sign Out"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#DC2626]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-7xl px-6 py-6">
-        {/* Active SOS Safety Alerts */}
-        {(data.sosAlerts ?? []).filter((a) => a.status === 'open').length > 0 && (
+        {apiError && (
+          <div className="mb-4 rounded-xl border border-[#FCA5A5] bg-[#FEE2E2] px-4 py-3 text-sm font-semibold text-[#DC2626]">
+            {apiError}
+          </div>
+        )}
+
+        {/* Active SOS Banner */}
+        {(data?.sosAlerts ?? []).filter((a) => a.status === 'open').length > 0 && (
           <section className="mb-6 rounded-2xl border border-[#FCA5A5] bg-[#FEE2E2] p-4">
             <div className="flex items-center gap-2 text-sm font-bold text-[#DC2626]">
               <AlertTriangle className="h-4 w-4" />
-              Active Partner SOS Emergency Alerts
+              Active SOS Emergency Alerts
             </div>
             <div className="mt-3 space-y-2">
-              {(data.sosAlerts ?? [])
+              {(data?.sosAlerts ?? [])
                 .filter((a) => a.status === 'open')
                 .map((alert) => (
                   <div
@@ -461,6 +587,9 @@ export default function AdminDashboardPage() {
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-3"
                   >
                     <div className="text-xs text-[#0F172A]">
+                      <span className="mr-1.5 rounded bg-[#FEE2E2] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#DC2626]">
+                        {alert.reporterRole ?? 'partner'}
+                      </span>
                       <span className="font-bold">{alert.partnerName ?? alert.partnerId}</span> •{' '}
                       {alert.note ?? 'SOS triggered'} ({alert.lat.toFixed(4)}, {alert.lng.toFixed(4)})
                     </div>
@@ -483,8 +612,8 @@ export default function AdminDashboardPage() {
               <span className="text-sm font-medium">Active Jobs</span>
               <Activity className="h-4 w-4 text-[#0284C7]" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-[#0F172A]">{data.metrics.activeBookings}</p>
-            <p className="mt-1 text-xs text-[#64748B]">{data.metrics.totalBookings} total recorded</p>
+            <p className="mt-2 text-2xl font-bold text-[#0F172A]">{data?.metrics.activeBookings ?? 0}</p>
+            <p className="mt-1 text-xs text-[#64748B]">{data?.metrics.totalBookings ?? 0} total recorded</p>
           </div>
 
           <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5">
@@ -492,7 +621,7 @@ export default function AdminDashboardPage() {
               <span className="text-sm font-medium">Verified Pros Online</span>
               <Users className="h-4 w-4 text-[#0284C7]" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-[#0F172A]">{data.metrics.onlinePartners}</p>
+            <p className="mt-2 text-2xl font-bold text-[#0F172A]">{data?.metrics.onlinePartners ?? 0}</p>
             <p className="mt-1 text-xs text-[#64748B]">Ready across TN micro-hubs</p>
           </div>
 
@@ -501,7 +630,7 @@ export default function AdminDashboardPage() {
               <span className="text-sm font-medium">Pending KYC Review</span>
               <ShieldCheck className="h-4 w-4 text-[#D97706]" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-[#0F172A]">{data.metrics.pendingKyc}</p>
+            <p className="mt-2 text-2xl font-bold text-[#0F172A]">{data?.metrics.pendingKyc ?? 0}</p>
             <p className="mt-1 text-xs text-[#64748B]">Aadhaar & police verification</p>
           </div>
 
@@ -511,7 +640,7 @@ export default function AdminDashboardPage() {
               <Zap className="h-4 w-4 text-[#16A34A]" />
             </div>
             <p className="mt-2 text-2xl font-bold text-[#0F172A]">
-              {formatINR(data.metrics.totalRevenuePaise)}
+              {formatINR(data?.metrics.totalRevenuePaise ?? 0)}
             </p>
             <p className="mt-1 text-xs text-[#64748B]">Zero-MDR UPI + Pay-after-service</p>
           </div>
@@ -521,10 +650,11 @@ export default function AdminDashboardPage() {
         <div className="mt-6 flex flex-wrap gap-2 border-b border-[#E2E8F0] pb-3">
           {(
             [
-              { id: 'dispatch', label: `Live Dispatch Queue (${data.bookings.length})` },
-              { id: 'partners', label: `Partners & KYC (${data.partners.length})` },
-              { id: 'services', label: `Service Catalog (${data.services.length})` },
-              { id: 'zones', label: `TN Zones & Hubs (${data.zones.length})` },
+              { id: 'dispatch', label: `Live Dispatch Queue (${data?.bookings.length ?? 0})` },
+              { id: 'partners', label: `Partners & KYC (${data?.partners.length ?? 0})` },
+              { id: 'services', label: `Service Catalog (${data?.services.length ?? 0})` },
+              { id: 'zones', label: `TN Zones & Hubs (${data?.zones.length ?? 0})` },
+              { id: 'sos', label: `SOS Safety Log (${data?.sosAlerts?.length ?? 0})` },
             ] as const
           ).map((tab) => (
             <button
@@ -600,8 +730,15 @@ export default function AdminDashboardPage() {
                           <tr key={bk.id}>
                             <td className="py-3.5 pr-4 font-mono text-xs font-semibold text-[#0F172A]">
                               {bk.id}
-                              <div className="mt-1 inline-flex items-center gap-1 rounded-md bg-[#FEF3C7] px-2 py-0.5 font-sans text-[11px] font-medium text-[#D97706]">
-                                {bk.mode}
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                <span className="rounded-md bg-[#FEF3C7] px-2 py-0.5 font-sans text-[11px] font-medium text-[#D97706]">
+                                  {bk.mode}
+                                </span>
+                                {bk.scheduledSlotLabel && (
+                                  <span className="font-sans text-[10px] text-[#64748B]">
+                                    {bk.scheduledSlotLabel}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="py-3.5 pr-4">
@@ -626,11 +763,11 @@ export default function AdminDashboardPage() {
                                     className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-xs text-[#475569]"
                                   >
                                     <option value="">Reassign Pro...</option>
-                                    {data.partners
+                                    {(data?.partners ?? [])
                                       .filter((p) => p.kycStatus === 'verified')
                                       .map((p) => (
                                         <option key={p.userId} value={p.userId}>
-                                          {p.name}
+                                          {p.name} ({p.isOnline ? 'ONLINE' : 'OFFLINE'})
                                         </option>
                                       ))}
                                   </select>
@@ -640,7 +777,7 @@ export default function AdminDashboardPage() {
                             <td className="py-3.5 pr-4">
                               <span
                                 className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${
-                                  bk.status === 'CANCELLED'
+                                  bk.status === 'CANCELLED' || bk.status === 'NO_PRO_FOUND'
                                     ? 'bg-[#FEE2E2] text-[#DC2626]'
                                     : bk.status === 'COMPLETED' || bk.status === 'RATED'
                                       ? 'bg-[#DCFCE7] text-[#16A34A]'
@@ -654,16 +791,22 @@ export default function AdminDashboardPage() {
                               {formatINR(bk.totalPaise)}
                             </td>
                             <td className="py-3.5 text-right">
-                              {isActive ? (
+                              <div className="inline-flex items-center gap-1.5">
                                 <button
-                                  onClick={() => void handleCancelBooking(bk.id)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2]"
+                                  onClick={() => void handleInspectBooking(bk.id)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#E0F2FE]"
                                 >
-                                  <XCircle className="h-3.5 w-3.5" /> Cancel
+                                  <Eye className="h-3.5 w-3.5" /> Inspect
                                 </button>
-                              ) : (
-                                <span className="text-xs text-[#94A3B8]">—</span>
-                              )}
+                                {isActive && (
+                                  <button
+                                    onClick={() => void handleCancelBooking(bk.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2]"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" /> Cancel
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -722,7 +865,7 @@ export default function AdminDashboardPage() {
                         )}
                       </div>
                       <p className="mt-1 text-xs text-[#64748B]">
-                        +91 {p.phone} • ★ {p.ratingAvg} • {p.completedJobs} jobs • {p.hubId}
+                        +91 {p.phone} • ★ {p.ratingAvg} • {p.completedJobs} jobs • {p.hubName ?? p.hubId}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -795,17 +938,19 @@ export default function AdminDashboardPage() {
                 </form>
               </div>
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {data.services.map((svc) => {
+                {(data?.services ?? []).map((svc) => {
                   const isEditing = editingSvcId === svc.id;
                   return (
                     <div
                       key={svc.id}
-                      className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+                      className={`rounded-xl border p-4 ${
+                        svc.isActive ? 'border-[#E2E8F0] bg-[#F8FAFC]' : 'border-[#E2E8F0] bg-[#F1F5F9] opacity-65'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-[#0F172A]">{svc.name}</span>
                         {!isEditing && (
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
                             <span className="text-sm font-bold text-[#0284C7]">
                               {formatINR(svc.basePricePaise)}
                             </span>
@@ -814,53 +959,80 @@ export default function AdminDashboardPage() {
                                 setEditingSvcId(svc.id);
                                 setEditPriceRupees(String(Math.round(svc.basePricePaise / 100)));
                                 setEditMinutes(String(svc.estDurationMin));
+                                setEditDescription(svc.description ?? '');
                               }}
                               className="rounded-lg border border-[#E2E8F0] bg-white p-1 text-[#64748B] hover:text-[#0284C7]"
-                              title="Edit price & duration"
+                              title="Edit service"
                             >
                               <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              onClick={() => void upsertExistingService(svc, { isActive: !svc.isActive })}
+                              className="rounded-lg border border-[#E2E8F0] bg-white p-1 text-[#64748B] hover:text-[#0F172A]"
+                              title={svc.isActive ? 'Hide service' : 'Activate service'}
+                            >
+                              {svc.isActive ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                             </button>
                           </div>
                         )}
                       </div>
 
                       {isEditing ? (
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <div className="mt-3 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="number"
+                              value={editPriceRupees}
+                              onChange={(e) => setEditPriceRupees(e.target.value)}
+                              className="w-20 rounded-lg border border-[#BAE6FD] bg-white px-2 py-1 text-xs font-semibold"
+                              placeholder="₹"
+                            />
+                            <input
+                              type="number"
+                              value={editMinutes}
+                              onChange={(e) => setEditMinutes(e.target.value)}
+                              className="w-16 rounded-lg border border-[#BAE6FD] bg-white px-2 py-1 text-xs font-semibold"
+                              placeholder="Min"
+                            />
+                            <button
+                              onClick={() =>
+                                void upsertExistingService(svc, {
+                                  basePricePaise: Math.max(1000, Math.round(Number(editPriceRupees || 149) * 100)),
+                                  estDurationMin: Math.max(15, Number(editMinutes || 45)),
+                                  description: editDescription,
+                                })
+                              }
+                              className="rounded-lg bg-[#0284C7] px-2.5 py-1 text-xs font-semibold text-white"
+                            >
+                              Save
+                            </button>
+                            <button
+                              onClick={() => setEditingSvcId(null)}
+                              className="rounded-lg border border-[#E2E8F0] bg-white p-1 text-[#64748B]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                           <input
-                            type="number"
-                            value={editPriceRupees}
-                            onChange={(e) => setEditPriceRupees(e.target.value)}
-                            className="w-20 rounded-lg border border-[#BAE6FD] bg-white px-2 py-1 text-xs font-semibold"
-                            placeholder="₹"
+                            value={editDescription}
+                            onChange={(e) => setEditDescription(e.target.value)}
+                            className="w-full rounded-lg border border-[#BAE6FD] bg-white px-2 py-1 text-xs text-[#475569]"
+                            placeholder="Description"
                           />
-                          <input
-                            type="number"
-                            value={editMinutes}
-                            onChange={(e) => setEditMinutes(e.target.value)}
-                            className="w-16 rounded-lg border border-[#BAE6FD] bg-white px-2 py-1 text-xs font-semibold"
-                            placeholder="Min"
-                          />
-                          <button
-                            onClick={() => void handleSaveServiceEdit(svc)}
-                            className="rounded-lg bg-[#0284C7] px-2.5 py-1 text-xs font-semibold text-white"
-                          >
-                            Save
-                          </button>
-                          <button
-                            onClick={() => setEditingSvcId(null)}
-                            className="rounded-lg border border-[#E2E8F0] bg-white p-1 text-[#64748B]"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
                         </div>
                       ) : (
-                        <div className="mt-2 flex items-center gap-3 text-xs text-[#64748B]">
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
                           <span className="inline-flex items-center gap-1">
                             <Clock className="h-3.5 w-3.5" /> {svc.estDurationMin} min
                           </span>
                           <span className="rounded border border-[#E2E8F0] bg-white px-2 py-0.5">
                             {svc.category}
                           </span>
+                          {!svc.isActive && (
+                            <span className="rounded bg-[#FEE2E2] px-2 py-0.5 text-[10px] font-bold text-[#DC2626]">
+                              Hidden
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -874,11 +1046,8 @@ export default function AdminDashboardPage() {
             <div>
               <h2 className="text-base font-bold text-[#0F172A]">Tamil Nadu Service Zones & Surge</h2>
               <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-                {data.zones.map((z) => (
-                  <div
-                    key={z.id}
-                    className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
-                  >
+                {(data?.zones ?? []).map((z) => (
+                  <div key={z.id} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
                     <div className="flex items-center gap-2 text-xs font-semibold text-[#0284C7]">
                       <MapPin className="h-3.5 w-3.5" /> {z.city}
                     </div>
@@ -905,9 +1074,7 @@ export default function AdminDashboardPage() {
                     </div>
 
                     <button
-                      onClick={() =>
-                        void handleUpdateZone(z.id, { isInstantEnabled: !z.isInstantEnabled })
-                      }
+                      onClick={() => void handleUpdateZone(z.id, { isInstantEnabled: !z.isInstantEnabled })}
                       className={`mt-3 w-full rounded-xl px-3 py-2 text-xs font-semibold transition ${
                         z.isInstantEnabled
                           ? 'bg-[#E0F2FE] text-[#0369A1]'
@@ -921,8 +1088,129 @@ export default function AdminDashboardPage() {
               </div>
             </div>
           )}
+
+          {activeTab === 'sos' && (
+            <div>
+              <h2 className="text-base font-bold text-[#0F172A]">SOS Safety & Audit History</h2>
+              <div className="mt-4 space-y-2.5">
+                {(data?.sosAlerts ?? []).length === 0 ? (
+                  <p className="py-6 text-center text-sm text-[#64748B]">No SOS alerts recorded.</p>
+                ) : (
+                  (data?.sosAlerts ?? []).map((a) => (
+                    <div
+                      key={a.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-bold uppercase ${
+                              a.status === 'open'
+                                ? 'bg-[#FEE2E2] text-[#DC2626]'
+                                : 'bg-[#DCFCE7] text-[#16A34A]'
+                            }`}
+                          >
+                            {a.status}
+                          </span>
+                          <span className="font-semibold text-[#0F172A]">
+                            {a.partnerName ?? a.partnerId} ({a.reporterRole ?? 'partner'})
+                          </span>
+                          {a.bookingId && <span className="font-mono text-[#64748B]">{a.bookingId}</span>}
+                        </div>
+                        <p className="mt-1 text-xs text-[#64748B]">
+                          {a.note} • ({a.lat.toFixed(4)}, {a.lng.toFixed(4)}) •{' '}
+                          {new Date(a.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      {a.status === 'open' && (
+                        <button
+                          onClick={() => void handleResolveSos(a.id)}
+                          className="rounded-lg bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-white"
+                        >
+                          Mark Resolved
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </section>
       </main>
+
+      {/* Booking Audit Timeline & Chat Inspection Modal */}
+      {inspectedBooking && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0F172A]/40 p-4">
+          <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <div>
+                <h3 className="font-mono text-sm font-bold text-[#0F172A]">
+                  Booking {inspectedBooking.booking.id}
+                </h3>
+                <p className="text-xs text-[#64748B]">
+                  {inspectedBooking.booking.customerName} • {inspectedBooking.booking.address.fullAddress}
+                </p>
+              </div>
+              <button
+                onClick={() => setInspectedBooking(null)}
+                className="rounded-lg border border-[#E2E8F0] p-1.5 text-[#64748B]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl bg-[#F8FAFC] p-3">
+                <span className="font-semibold text-[#64748B]">Start / End OTPs</span>
+                <p className="mt-1 font-mono font-bold text-[#0F172A]">
+                  {inspectedBooking.booking.startOtp} / {inspectedBooking.booking.endOtp}
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#F8FAFC] p-3">
+                <span className="font-semibold text-[#64748B]">Gate Instructions</span>
+                <p className="mt-1 text-[#0F172A]">
+                  {inspectedBooking.booking.instructions || 'None'}
+                </p>
+              </div>
+            </div>
+
+            <h4 className="mt-5 text-xs font-bold uppercase tracking-wide text-[#475569]">
+              Lifecycle Timeline
+            </h4>
+            <div className="mt-2 space-y-2">
+              {inspectedBooking.events.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="flex items-center justify-between rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-[#0284C7]">{ev.toStatus}</span>
+                    {ev.note && <span className="ml-2 text-[#475569]">{ev.note}</span>}
+                  </div>
+                  <span className="text-[#94A3B8]">{new Date(ev.createdAt).toLocaleTimeString()}</span>
+                </div>
+              ))}
+            </div>
+
+            <h4 className="mt-5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#475569]">
+              <MessageSquare className="h-3.5 w-3.5" /> Chat Log ({inspectedBooking.messages.length})
+            </h4>
+            <div className="mt-2 space-y-1.5">
+              {inspectedBooking.messages.length === 0 ? (
+                <p className="text-xs text-[#94A3B8]">No chat messages exchanged.</p>
+              ) : (
+                inspectedBooking.messages.map((m) => (
+                  <div key={m.id} className="rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs">
+                    <span className="font-bold uppercase text-[#0284C7]">{m.senderRole}: </span>
+                    <span className="text-[#0F172A]">{m.body}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

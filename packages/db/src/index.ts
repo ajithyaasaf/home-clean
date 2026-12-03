@@ -6,8 +6,8 @@ import * as schema from './schema.ts';
 export * from './schema.ts';
 export { and, desc, eq, inArray };
 
-// In Node.js environments, use an explicit DNS Resolver with Google & Cloudflare DNS (8.8.8.8, 1.1.1.1)
-// with in-memory caching and persistent HTTP keepAlive agent to eliminate ISP router DNS timeouts.
+// In Node.js environments, resolve Neon via 8.8.8.8 / 1.1.1.1 with fallback IPs and
+// single transient retry on ECONNRESET/timeout so ISP DNS/idle socket drops never fail requests.
 if (typeof process !== 'undefined' && process.versions?.node) {
   try {
     const https = await import('node:https');
@@ -16,40 +16,30 @@ if (typeof process !== 'undefined' && process.versions?.node) {
     const resolver = new dns.Resolver();
     resolver.setServers(['8.8.8.8', '1.1.1.1']);
 
-    // Pre-seed known Neon AWS Ohio IPs and cache lookups for 30 minutes
-    const staticNeonIps = ['3.14.138.241', '77.112.129.102', '3.142.41.151'];
-    const dnsCache = new Map<string, { ips: string[]; exp: number }>([
-      ['api.c-8.us-east-2.aws.neon.tech', { ips: staticNeonIps, exp: Date.now() + 1800_000 }],
-      ['c-8.us-east-2.aws.neon.tech', { ips: staticNeonIps, exp: Date.now() + 1800_000 }],
-      ['ep-fragrant-meadow-bddmeva5-pooler.c-8.us-east-2.aws.neon.tech', { ips: staticNeonIps, exp: Date.now() + 1800_000 }],
-    ]);
+    const fallbackNeonIps = ['3.14.138.241', '77.112.129.102', '3.142.41.151'];
+    const dnsCache = new Map<string, { ips: string[]; exp: number }>();
 
     async function resolveHost(hostname: string): Promise<string[]> {
       const now = Date.now();
       const cached = dnsCache.get(hostname);
-      if (cached && cached.exp > now) {
-        return cached.ips;
-      }
+      if (cached && cached.exp > now) return cached.ips;
       try {
         const addrs = await resolver.resolve4(hostname);
         if (addrs && addrs.length > 0) {
-          dnsCache.set(hostname, { ips: addrs, exp: now + 1800_000 });
+          dnsCache.set(hostname, { ips: addrs, exp: now + 300_000 });
           return addrs;
         }
       } catch (err) {
         if (cached?.ips.length) return cached.ips;
-        // Fallback for any neon.tech subdomain
-        if (hostname.includes('neon.tech')) return staticNeonIps;
+        if (hostname.includes('neon.tech')) return fallbackNeonIps;
         throw err;
       }
-      return cached?.ips ?? staticNeonIps;
+      return cached?.ips ?? fallbackNeonIps;
     }
 
     const agent = new https.Agent({
-      keepAlive: true,
-      keepAliveMsecs: 60000,
-      maxSockets: 50,
-      maxFreeSockets: 20,
+      keepAlive: false,
+      maxSockets: 25,
       lookup: async (hostname, options, callback) => {
         try {
           const addrs = await resolveHost(hostname);
@@ -64,9 +54,9 @@ if (typeof process !== 'undefined' && process.versions?.node) {
       },
     });
 
-    neonConfig.fetchFunction = async (url: any, init: any = {}) => {
-      return new Promise<Response>((resolve, reject) => {
-        const u = new URL(typeof url === 'string' ? url : url.toString());
+    const singleHttpsFetch = (url: unknown, init: Record<string, unknown> = {}) =>
+      new Promise<Response>((resolve, reject) => {
+        const u = new URL(typeof url === 'string' ? url : String(url));
         const headers: Record<string, string> = {};
         if (init.headers) {
           if (typeof (init.headers as Headers).forEach === 'function') {
@@ -81,7 +71,7 @@ if (typeof process !== 'undefined' && process.versions?.node) {
         const req = https.request(
           u,
           {
-            method: init.method || 'POST',
+            method: (init.method as string) || 'POST',
             headers,
             agent,
             servername: u.hostname,
@@ -111,6 +101,18 @@ if (typeof process !== 'undefined' && process.versions?.node) {
         }
         req.end();
       });
+
+    neonConfig.fetchFunction = async (url: unknown, init: Record<string, unknown> = {}) => {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          return await singleHttpsFetch(url, init);
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0) continue;
+        }
+      }
+      throw lastErr;
     };
   } catch {
     // Edge/browser environments

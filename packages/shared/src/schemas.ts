@@ -64,11 +64,36 @@ export const CreateBookingSchema = z.object({
   addressId: z.string().min(1),
   items: z.array(QuoteItemSchema).min(1),
   scheduledStartIso: z.string().datetime().optional(),
+  scheduledSlotLabel: z.string().max(64).optional(),
   paymentMethod: z.enum(['upi', 'pay_after_service']).default('upi'),
   preferredPartnerId: z.string().optional(),
   genderPreference: z.enum(['any', 'female', 'male']).default('any'),
   instructions: z.string().max(300).optional(),
   promoCode: z.string().trim().max(24).optional(),
+});
+
+export const UpdateProfileSchema = z.object({
+  name: z.string().min(2).max(80).optional(),
+  email: z.string().email().max(120).or(z.literal('')).optional(),
+  whatsappOptIn: z.boolean().optional(),
+  preferredPartnerId: z.string().nullable().optional(),
+});
+
+export const CreateSubscriptionSchema = z.object({
+  zoneId: z.string().min(1),
+  addressId: z.string().min(1),
+  items: z.array(QuoteItemSchema).min(1),
+  cadence: z.enum(['daily', 'alternate_days', 'weekly']),
+  repeatDays: z.array(z.string().max(10)).max(7).default([]),
+  preferredTimeSlot: z.string().min(2).max(32),
+  preferredPartnerId: z.string().optional(),
+});
+
+export const CreateSosAlertSchema = z.object({
+  bookingId: z.string().optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+  note: z.string().max(300).optional(),
 });
 
 export const VerifyJobOtpSchema = z.object({

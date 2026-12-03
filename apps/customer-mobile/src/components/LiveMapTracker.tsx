@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from './AppIcon';
 import { designTokens } from '@home-clean/shared';
 
@@ -20,10 +20,24 @@ export interface LiveMapTrackerProps {
   etaMinutes?: number;
 }
 
-/**
- * Crash-proof live route card for runtime 1.0.0 OTA builds (where native AndroidManifest
- * did not yet include com.google.android.geo.API_KEY).
- */
+function clamp(v: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function computeMarkerPosition(
+  homeLat: number,
+  homeLng: number,
+  proLat: number,
+  proLng: number
+): { topPct: number; leftPct: number } {
+  // Center home pin near (top 34%, left 26%), offset pro marker dynamically by coordinate delta
+  const dLat = (proLat - homeLat) * 2800;
+  const dLng = (proLng - homeLng) * 2800;
+  const topPct = clamp(34 - dLat, 18, 68);
+  const leftPct = clamp(26 + dLng, 16, 76);
+  return { topPct, leftPct };
+}
+
 export function LiveMapTracker({
   currentAddress,
   proCoords,
@@ -34,6 +48,11 @@ export function LiveMapTracker({
   const safeHomeLng = Number.isFinite(Number(currentAddress?.lng)) ? Number(currentAddress.lng) : 80.221;
   const proLat = Number.isFinite(Number(proCoords?.lat)) ? Number(proCoords?.lat) : safeHomeLat + 0.004;
   const proLng = Number.isFinite(Number(proCoords?.lng)) ? Number(proCoords?.lng) : safeHomeLng + 0.005;
+  const proPos = computeMarkerPosition(safeHomeLat, safeHomeLng, proLat, proLng);
+
+  const mapsUrl = proCoords
+    ? `https://www.google.com/maps/dir/?api=1&origin=${proLat},${proLng}&destination=${safeHomeLat},${safeHomeLng}`
+    : `https://www.google.com/maps/search/?api=1&query=${safeHomeLat},${safeHomeLng}`;
 
   return (
     <View style={styles.mapContainer}>
@@ -44,16 +63,18 @@ export function LiveMapTracker({
         <View style={[styles.road, styles.roadV2]} />
         <View style={styles.parkBlock} />
 
-        <View style={styles.routeLegVertical} />
-        <View style={styles.routeLegHorizontal} />
-
         <View style={styles.homePinWrap}>
           <View style={styles.homePinCircle}>
             <Ionicons name="home" size={16} color="#FFFFFF" />
           </View>
         </View>
 
-        <View style={styles.proMarkerWrap}>
+        <View
+          style={[
+            styles.proMarkerWrap,
+            { top: `${proPos.topPct}%`, left: `${proPos.leftPct}%` },
+          ]}
+        >
           <View style={styles.proPinCircle}>
             <Ionicons name="bicycle" size={18} color="#FFFFFF" />
           </View>
@@ -66,11 +87,15 @@ export function LiveMapTracker({
         <View style={styles.liveTag}>
           <View style={styles.liveDot} />
           <Text style={styles.liveText}>
-            {partnerName ?? 'Lakshmi Devi'} • Live ({proLat.toFixed(3)}, {proLng.toFixed(3)})
+            {partnerName ?? 'Matching Pro'} • Live ({proLat.toFixed(3)}, {proLng.toFixed(3)})
           </Text>
         </View>
 
-        <TouchableOpacity style={styles.recenterBtn} activeOpacity={0.85}>
+        <TouchableOpacity
+          style={styles.recenterBtn}
+          onPress={() => void Linking.openURL(mapsUrl)}
+          activeOpacity={0.85}
+        >
           <Ionicons name="locate" size={17} color={C.brandPrimary} />
         </TouchableOpacity>
       </View>
@@ -111,28 +136,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#DCFCE7',
     opacity: 0.85,
   },
-  routeLegVertical: {
-    position: 'absolute',
-    top: 56,
-    left: '27%',
-    width: 4,
-    height: 62,
-    borderRadius: 2,
-    backgroundColor: C.brandPrimary,
-  },
-  routeLegHorizontal: {
-    position: 'absolute',
-    top: 114,
-    left: '27%',
-    width: '45%',
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: C.brandPrimary,
-  },
   homePinWrap: {
     position: 'absolute',
-    top: 34,
-    left: '23%',
+    top: '30%',
+    left: '22%',
     alignItems: 'center',
   },
   homePinCircle: {
@@ -148,8 +155,6 @@ const styles = StyleSheet.create({
   },
   proMarkerWrap: {
     position: 'absolute',
-    top: 90,
-    right: '18%',
     alignItems: 'center',
   },
   proPinCircle: {

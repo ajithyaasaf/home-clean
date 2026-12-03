@@ -15,7 +15,13 @@ import type { AddressItem, PlaceSuggestion } from '../types';
 
 const C = designTokens.colors;
 
-export function HelpScreen({ onTriggerSos }: { onTriggerSos: () => void }) {
+export function HelpScreen({
+  onTriggerSos,
+  sosFeedback,
+}: {
+  onTriggerSos: () => void;
+  sosFeedback?: string | null;
+}) {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const faqs = [
     {
@@ -48,6 +54,12 @@ export function HelpScreen({ onTriggerSos }: { onTriggerSos: () => void }) {
           <Text style={styles.sosCtaText}>SOS</Text>
         </TouchableOpacity>
       </View>
+
+      {sosFeedback ? (
+        <View style={[styles.card, { borderColor: C.danger, backgroundColor: C.dangerSoft }]}>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: C.danger }}>{sosFeedback}</Text>
+        </View>
+      ) : null}
 
       <View style={styles.card}>
         <TouchableOpacity

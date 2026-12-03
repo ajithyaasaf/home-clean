@@ -159,4 +159,117 @@ describe('Home-Clean API end-to-end flow', () => {
     const mapsRes = await app.request('/v1/maps/autocomplete?input=Velachery');
     assert.equal(mapsRes.status, 200);
   });
+
+  it('enforces admin auth, booking ownership, customer SOS, profile update, and no double-booking', async () => {
+    const store = new MemoryPlatformStore();
+    const app = createApp(store);
+
+    // Unauthenticated admin access -> 401
+    const anonAdmin = await app.request('/v1/admin/overview');
+    assert.equal(anonAdmin.status, 401);
+
+    // Customer login
+    const custLogin = await app.request('/v1/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9840099999', otp: '123456', role: 'customer' }),
+    });
+    const { token: custToken } = (await custLogin.json()) as { token: string };
+
+    // Customer trying admin route -> 403
+    const custAdmin = await app.request('/v1/admin/overview', {
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    assert.equal(custAdmin.status, 403);
+
+    // Same phone on wrong role -> 400 error
+    const wrongRole = await app.request('/v1/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9840099999', otp: '123456', role: 'partner' }),
+    });
+    assert.equal(wrongRole.status, 400);
+
+    // Profile GET + PATCH /v1/me
+    const patchMe = await app.request('/v1/me', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({ name: 'Karthik Rajan', email: 'kr@example.com', whatsappOptIn: false }),
+    });
+    assert.equal(patchMe.status, 200);
+    const meJson = (await patchMe.json()) as { user: { name: string; email: string; whatsappOptIn: boolean } };
+    assert.equal(meJson.user.name, 'Karthik Rajan');
+    assert.equal(meJson.user.whatsappOptIn, false);
+
+    // Customer SOS endpoint
+    const custSos = await app.request('/v1/sos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({ note: 'Need urgent help' }),
+    });
+    assert.equal(custSos.status, 201);
+    const sosJson = (await custSos.json()) as { alert: { reporterRole: string } };
+    assert.equal(sosJson.alert.reporterRole, 'customer');
+
+    // Concurrent instant bookings should NOT double-book usr_pro_1
+    const b1 = await app.request('/v1/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({
+        idempotencyKey: 'idem_double_1',
+        mode: 'instant',
+        zoneId: 'zone_chn_velachery',
+        addressId: 'addr_demo_1',
+        items: [{ serviceId: 'svc_sweep_mop', quantity: 1 }],
+      }),
+    });
+    assert.equal(b1.status, 201);
+    const b1Json = (await b1.json()) as { booking: { id: string; partnerId?: string } };
+    assert.equal(b1Json.booking.partnerId, 'usr_pro_1');
+
+    const b2 = await app.request('/v1/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({
+        idempotencyKey: 'idem_double_2',
+        mode: 'instant',
+        zoneId: 'zone_chn_velachery',
+        addressId: 'addr_demo_1',
+        items: [{ serviceId: 'svc_sweep_mop', quantity: 1 }],
+      }),
+    });
+    assert.equal(b2.status, 201);
+    const b2Json = (await b2.json()) as { booking: { status: string; partnerId?: string } };
+    assert.equal(b2Json.booking.status, 'MATCHING');
+    assert.equal(b2Json.booking.partnerId, undefined);
+
+    // Different customer cannot read b1 live details
+    const cust2Login = await app.request('/v1/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9840088888', otp: '123456', role: 'customer', name: 'Other' }),
+    });
+    const { token: cust2Token } = (await cust2Login.json()) as { token: string };
+    const forbiddenLive = await app.request(`/v1/bookings/${b1Json.booking.id}/live`, {
+      headers: { Authorization: `Bearer ${cust2Token}` },
+    });
+    assert.equal(forbiddenLive.status, 403);
+
+    // Admin login & overview works cleanly
+    const adminLogin = await app.request('/v1/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9000000000', otp: '123456', role: 'admin' }),
+    });
+    const { token: adminToken } = (await adminLogin.json()) as { token: string };
+    const adminOk = await app.request('/v1/admin/overview', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminOk.status, 200);
+
+    const detailsOk = await app.request(`/v1/admin/bookings/${b1Json.booking.id}/details`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(detailsOk.status, 200);
+  });
 });

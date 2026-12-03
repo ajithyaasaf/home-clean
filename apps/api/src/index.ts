@@ -5,23 +5,28 @@ import {
   BookingQuoteRequestSchema,
   CreateAddressSchema,
   CreateBookingSchema,
+  CreateSosAlertSchema,
+  CreateSubscriptionSchema,
   PartnerLocationPingSchema,
   RateBookingSchema,
   SendOtpSchema,
+  UpdateProfileSchema,
   UpsertServiceSchema,
   VerifyJobOtpSchema,
   VerifyOtpSchema,
   calculateBookingQuote,
+  type UserRole,
 } from '@home-clean/shared';
 import { getDrivingEta, getPlaceCoordinates, searchIndianPlaces } from './adapters/google-maps.ts';
 import { createOtpProvider } from './adapters/otp.ts';
 import { createRazorpayOrder, verifyRazorpaySignature } from './adapters/razorpay.ts';
 import { UpstashRedisClient } from './adapters/redis.ts';
+import { computeNextSubscriptionRun } from './lib/geo.ts';
 import { signAccessToken } from './lib/jwt.ts';
 import { requireAuth, type AppBindings, type AppVariables } from './middleware/auth.ts';
 import { defaultStore } from './store/memory-store.ts';
 import { PostgresPlatformStore } from './store/postgres-store.ts';
-import type { PlatformStore } from './store/types.ts';
+import type { BookingRecord, PlatformStore } from './store/types.ts';
 
 const pgStoreCache = new Map<string, PostgresPlatformStore>();
 
@@ -35,6 +40,13 @@ function resolveStore(explicitStore?: PlatformStore, databaseUrl?: string): Plat
     pgStoreCache.set(dbUrl, cached);
   }
   return cached;
+}
+
+function canAccessBooking(booking: BookingRecord, auth: { sub: string; role: UserRole }): boolean {
+  if (auth.role === 'admin') return true;
+  if (booking.customerId === auth.sub) return true;
+  if (auth.role === 'partner' && booking.partnerId === auth.sub) return true;
+  return false;
 }
 
 export function createApp(explicitStore?: PlatformStore) {
@@ -103,6 +115,38 @@ export function createApp(explicitStore?: PlatformStore) {
     return c.json({ token, user });
   });
 
+  // ---------------- PROFILE & SESSION SELF-SERVICE ----------------
+  app.get('/v1/me', requireAuth(), async (c) => {
+    const store = getStore(c);
+    const auth = c.get('auth');
+    const [user, userAddresses, partnerProfile] = await Promise.all([
+      store.getUserById(auth.sub),
+      store.listAddresses(auth.sub),
+      auth.role === 'partner' ? store.getPartner(auth.sub) : Promise.resolve(null),
+    ]);
+    return c.json({
+      user: user ?? {
+        id: auth.sub,
+        phone: auth.phone,
+        name: auth.name,
+        whatsappOptIn: true,
+        role: auth.role,
+        createdAt: new Date().toISOString(),
+      },
+      addresses: userAddresses,
+      partnerProfile,
+    });
+  });
+
+  app.patch('/v1/me', requireAuth(), async (c) => {
+    const store = getStore(c);
+    const auth = c.get('auth');
+    const body = UpdateProfileSchema.parse(await c.req.json());
+    const updated = await store.updateUserProfile(auth.sub, body);
+    if (!updated) return c.json({ error: 'User not found' }, 404);
+    return c.json({ user: updated });
+  });
+
   // ---------------- GOOGLE MAPS (PLACES & LIVE DRIVING ETA) ----------------
   app.get('/v1/maps/autocomplete', async (c) => {
     const input = c.req.query('input') ?? '';
@@ -140,13 +184,15 @@ export function createApp(explicitStore?: PlatformStore) {
     const store = getStore(c);
     const lat = Number(c.req.query('lat'));
     const lng = Number(c.req.query('lng'));
-    const [zones, matchedZone] = await Promise.all([
+    const [zones, hubs, matchedZone] = await Promise.all([
       store.listActiveZones(),
+      store.listHubs(),
       Number.isFinite(lat) && Number.isFinite(lng) ? store.resolveZone(lat, lng) : Promise.resolve(null),
     ]);
 
     return c.json({
       zones,
+      hubs,
       matchedZone,
       serviceable: Boolean(matchedZone),
     });
@@ -181,7 +227,7 @@ export function createApp(explicitStore?: PlatformStore) {
     return c.json({ quote });
   });
 
-  // ---------------- CUSTOMER ADDRESSES, BOOKINGS, SUBSCRIPTIONS & CHAT ----------------
+  // ---------------- CUSTOMER ADDRESSES, BOOKINGS, SUBSCRIPTIONS, SOS & CHAT ----------------
   app.get('/v1/addresses', requireAuth(['customer', 'admin']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
@@ -206,9 +252,15 @@ export function createApp(explicitStore?: PlatformStore) {
 
   app.get('/v1/bookings/:id/live', requireAuth(['customer', 'partner', 'admin']), async (c) => {
     const store = getStore(c);
+    const auth = c.get('auth');
     const booking = await store.getBookingById(c.req.param('id'));
     if (!booking) return c.json({ error: 'Booking not found' }, 404);
-    const partner = booking.partnerId ? await store.getPartner(booking.partnerId) : null;
+    if (!canAccessBooking(booking, auth)) return c.json({ error: 'Forbidden' }, 403);
+
+    const [partner, events] = await Promise.all([
+      booking.partnerId ? store.getPartner(booking.partnerId) : Promise.resolve(null),
+      store.listBookingEvents(booking.id),
+    ]);
     const eta = partner
       ? await getDrivingEta({
           originLat: partner.currentLat,
@@ -221,6 +273,7 @@ export function createApp(explicitStore?: PlatformStore) {
 
     return c.json({
       booking,
+      events,
       partnerLocation: partner
         ? { lat: partner.currentLat, lng: partner.currentLng, name: partner.name }
         : null,
@@ -236,11 +289,15 @@ export function createApp(explicitStore?: PlatformStore) {
       id: auth.sub,
       phone: auth.phone,
       name: auth.name,
+      whatsappOptIn: true,
       role: auth.role,
       createdAt: new Date().toISOString(),
     };
     const address = await store.getAddressById(body.addressId);
     if (!address) return c.json({ error: 'Address not found' }, 404);
+    if (auth.role !== 'admin' && address.userId !== auth.sub) {
+      return c.json({ error: 'Forbidden: address belongs to another user' }, 403);
+    }
 
     const { booking, deduplicated } = await store.createBooking({
       customer: user,
@@ -250,6 +307,7 @@ export function createApp(explicitStore?: PlatformStore) {
       address,
       items: body.items,
       scheduledStartIso: body.scheduledStartIso,
+      scheduledSlotLabel: body.scheduledSlotLabel,
       paymentMethod: body.paymentMethod,
       preferredPartnerId: body.preferredPartnerId,
       genderPreference: body.genderPreference,
@@ -263,7 +321,10 @@ export function createApp(explicitStore?: PlatformStore) {
   app.post('/v1/bookings/:id/cancel', requireAuth(['customer', 'admin']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
-    const booking = await store.transitionBooking(c.req.param('id'), 'CANCELLED', auth.role, auth.sub);
+    const existing = await store.getBookingById(c.req.param('id'));
+    if (!existing) return c.json({ error: 'Booking not found' }, 404);
+    if (!canAccessBooking(existing, auth)) return c.json({ error: 'Forbidden' }, 403);
+    const booking = await store.transitionBooking(existing.id, 'CANCELLED', auth.role, auth.sub);
     return c.json({ booking });
   });
 
@@ -271,29 +332,41 @@ export function createApp(explicitStore?: PlatformStore) {
     const store = getStore(c);
     const auth = c.get('auth');
     const body = RateBookingSchema.parse(await c.req.json());
+    const existing = await store.getBookingById(c.req.param('id'));
+    if (!existing) return c.json({ error: 'Booking not found' }, 404);
+    if (existing.customerId !== auth.sub) return c.json({ error: 'Forbidden' }, 403);
+
     const updated = await store.rateBooking(
-      c.req.param('id'),
+      existing.id,
       auth.sub,
       body.stars,
       body.tags,
       body.comment,
-      body.tipPaise
+      body.tipPaise,
+      body.savePreferredPartner
     );
     return c.json({ booking: updated });
   });
 
   app.get('/v1/bookings/:id/messages', requireAuth(['customer', 'partner', 'admin']), async (c) => {
     const store = getStore(c);
-    const messages = await store.listMessages(c.req.param('id'));
+    const auth = c.get('auth');
+    const booking = await store.getBookingById(c.req.param('id'));
+    if (!booking) return c.json({ error: 'Booking not found' }, 404);
+    if (!canAccessBooking(booking, auth)) return c.json({ error: 'Forbidden' }, 403);
+    const messages = await store.listMessages(booking.id);
     return c.json({ messages });
   });
 
   app.post('/v1/bookings/:id/messages', requireAuth(['customer', 'partner', 'admin']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
+    const booking = await store.getBookingById(c.req.param('id'));
+    if (!booking) return c.json({ error: 'Booking not found' }, 404);
+    if (!canAccessBooking(booking, auth)) return c.json({ error: 'Forbidden' }, 403);
     const { body } = (await c.req.json()) as { body: string };
     if (!body?.trim()) return c.json({ error: 'Message cannot be empty' }, 400);
-    const message = await store.addMessage(c.req.param('id'), auth.sub, auth.role, body.trim());
+    const message = await store.addMessage(booking.id, auth.sub, auth.role, body.trim());
     return c.json({ message }, 201);
   });
 
@@ -307,25 +380,47 @@ export function createApp(explicitStore?: PlatformStore) {
   app.post('/v1/subscriptions', requireAuth(['customer']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
-    const body = (await c.req.json()) as {
-      zoneId: string;
-      addressId: string;
-      items: Array<{ serviceId: string; quantity: number }>;
-      cadence: 'daily' | 'alternate_days' | 'weekly';
-      preferredTimeSlot: string;
-      preferredPartnerId?: string;
-    };
+    const body = CreateSubscriptionSchema.parse(await c.req.json());
+    const address = await store.getAddressById(body.addressId);
+    if (!address || address.userId !== auth.sub) {
+      return c.json({ error: 'Address not found' }, 404);
+    }
+    const nextRun = computeNextSubscriptionRun(body.cadence, body.repeatDays, new Date());
     const sub = await store.createSubscription({
       customerId: auth.sub,
       zoneId: body.zoneId,
       addressId: body.addressId,
       items: body.items,
       cadence: body.cadence,
+      repeatDays: body.repeatDays,
       preferredTimeSlot: body.preferredTimeSlot,
       preferredPartnerId: body.preferredPartnerId,
-      nextRunAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      nextRunAt: nextRun.toISOString(),
     });
     return c.json({ subscription: sub }, 201);
+  });
+
+  app.post('/v1/sos', requireAuth(['customer', 'partner', 'admin']), async (c) => {
+    const store = getStore(c);
+    const auth = c.get('auth');
+    const body = CreateSosAlertSchema.parse(await c.req.json());
+    const booking = body.bookingId ? await store.getBookingById(body.bookingId) : null;
+    if (booking && !canAccessBooking(booking, auth)) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    const partner = auth.role === 'partner' ? await store.getPartner(auth.sub) : null;
+    const customerAddresses = auth.role === 'customer' ? await store.listAddresses(auth.sub) : [];
+    const lat = body.lat ?? booking?.address.lat ?? partner?.currentLat ?? customerAddresses[0]?.lat ?? 12.976;
+    const lng = body.lng ?? booking?.address.lng ?? partner?.currentLng ?? customerAddresses[0]?.lng ?? 80.221;
+    const alert = await store.createSosAlert({
+      partnerId: auth.sub,
+      reporterRole: auth.role,
+      bookingId: body.bookingId,
+      lat,
+      lng,
+      note: body.note ?? `${auth.role.toUpperCase()} triggered SOS emergency button`,
+    });
+    return c.json({ alert }, 201);
   });
 
   // ---------------- PARTNER APP ENDPOINTS ----------------
@@ -344,21 +439,30 @@ export function createApp(explicitStore?: PlatformStore) {
   app.post('/v1/partners/bookings/:id/decline', requireAuth(['partner']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
-    const booking = await store.declineAndCascadeBooking(c.req.param('id'), auth.sub);
+    const existing = await store.getBookingById(c.req.param('id'));
+    if (!existing) return c.json({ error: 'Booking not found' }, 404);
+    if (existing.partnerId !== auth.sub) return c.json({ error: 'Forbidden: booking assigned to another Pro' }, 403);
+    const booking = await store.declineAndCascadeBooking(existing.id, auth.sub);
     return c.json({ booking });
   });
 
   app.post('/v1/partners/bookings/:id/en-route', requireAuth(['partner']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
-    const booking = await store.transitionBooking(c.req.param('id'), 'EN_ROUTE', 'partner', auth.sub);
+    const existing = await store.getBookingById(c.req.param('id'));
+    if (!existing) return c.json({ error: 'Booking not found' }, 404);
+    if (existing.partnerId !== auth.sub) return c.json({ error: 'Forbidden: booking assigned to another Pro' }, 403);
+    const booking = await store.transitionBooking(existing.id, 'EN_ROUTE', 'partner', auth.sub);
     return c.json({ booking });
   });
 
   app.post('/v1/partners/bookings/:id/arrive', requireAuth(['partner']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
-    const booking = await store.transitionBooking(c.req.param('id'), 'ARRIVED', 'partner', auth.sub);
+    const existing = await store.getBookingById(c.req.param('id'));
+    if (!existing) return c.json({ error: 'Booking not found' }, 404);
+    if (existing.partnerId !== auth.sub) return c.json({ error: 'Forbidden: booking assigned to another Pro' }, 403);
+    const booking = await store.transitionBooking(existing.id, 'ARRIVED', 'partner', auth.sub);
     return c.json({ booking });
   });
 
@@ -368,6 +472,7 @@ export function createApp(explicitStore?: PlatformStore) {
     const body = VerifyJobOtpSchema.parse(await c.req.json());
     const booking = await store.getBookingById(c.req.param('id'));
     if (!booking) return c.json({ error: 'Booking not found' }, 404);
+    if (booking.partnerId !== auth.sub) return c.json({ error: 'Forbidden: booking assigned to another Pro' }, 403);
     if (booking.startOtp !== body.otp) {
       return c.json({ error: 'Invalid Start OTP' }, 400);
     }
@@ -381,6 +486,7 @@ export function createApp(explicitStore?: PlatformStore) {
     const body = VerifyJobOtpSchema.parse(await c.req.json());
     const booking = await store.getBookingById(c.req.param('id'));
     if (!booking) return c.json({ error: 'Booking not found' }, 404);
+    if (booking.partnerId !== auth.sub) return c.json({ error: 'Forbidden: booking assigned to another Pro' }, 403);
     if (booking.endOtp !== body.otp) {
       return c.json({ error: 'Invalid Completion OTP' }, 400);
     }
@@ -391,10 +497,11 @@ export function createApp(explicitStore?: PlatformStore) {
   app.post('/v1/partners/sos', requireAuth(['partner']), async (c) => {
     const store = getStore(c);
     const auth = c.get('auth');
-    const body = (await c.req.json()) as { bookingId?: string; lat?: number; lng?: number; note?: string };
+    const body = CreateSosAlertSchema.parse(await c.req.json());
     const partner = await store.getPartner(auth.sub);
     const alert = await store.createSosAlert({
       partnerId: auth.sub,
+      reporterRole: 'partner',
       bookingId: body.bookingId,
       lat: body.lat ?? partner?.currentLat ?? 12.976,
       lng: body.lng ?? partner?.currentLng ?? 80.221,
@@ -403,14 +510,17 @@ export function createApp(explicitStore?: PlatformStore) {
     return c.json({ alert }, 201);
   });
 
-  // ---------------- ADMIN OPS DASHBOARD ENDPOINTS ----------------
+  // ---------------- ADMIN OPS DASHBOARD ENDPOINTS (Authenticated Admin) ----------------
+  app.use('/v1/admin/*', requireAuth(['admin']));
+
   app.get('/v1/admin/overview', async (c) => {
     const store = getStore(c);
-    const [bookings, partners, zones, services, sosAlerts] = await Promise.all([
+    const [bookings, partners, zones, hubs, services, sosAlerts] = await Promise.all([
       store.listBookingsForActor('usr_admin_1', 'admin'),
       store.listPartners(),
       store.listActiveZones(),
-      store.listActiveServices(),
+      store.listHubs(),
+      store.listAllServices(),
       store.listSosAlerts(),
     ]);
 
@@ -433,9 +543,22 @@ export function createApp(explicitStore?: PlatformStore) {
       bookings,
       partners,
       zones,
+      hubs,
       services,
       sosAlerts,
     });
+  });
+
+  app.get('/v1/admin/bookings/:id/details', async (c) => {
+    const store = getStore(c);
+    const bookingId = c.req.param('id');
+    const [booking, events, messages] = await Promise.all([
+      store.getBookingById(bookingId),
+      store.listBookingEvents(bookingId),
+      store.listMessages(bookingId),
+    ]);
+    if (!booking) return c.json({ error: 'Booking not found' }, 404);
+    return c.json({ booking, events, messages });
   });
 
   app.post('/v1/admin/services', async (c) => {
@@ -470,7 +593,8 @@ export function createApp(explicitStore?: PlatformStore) {
 
   app.post('/v1/admin/bookings/:id/cancel', async (c) => {
     const store = getStore(c);
-    const booking = await store.transitionBooking(c.req.param('id'), 'CANCELLED', 'admin', 'usr_admin_1');
+    const auth = c.get('auth');
+    const booking = await store.transitionBooking(c.req.param('id'), 'CANCELLED', 'admin', auth.sub, 'Cancelled by Ops');
     return c.json({ booking });
   });
 
@@ -481,12 +605,20 @@ export function createApp(explicitStore?: PlatformStore) {
     return c.json({ alert });
   });
 
+  app.post('/v1/admin/sweep', async (c) => {
+    const store = getStore(c);
+    const summary = await store.runMaintenanceSweep();
+    return c.json({ ok: true, ...summary });
+  });
+
   // ---------------- PAYMENTS (RAZORPAY ZERO-MDR UPI & IDEMPOTENT WEBHOOK) ----------------
   app.post('/v1/payments/create-order', requireAuth(['customer', 'admin']), async (c) => {
     const store = getStore(c);
+    const auth = c.get('auth');
     const { bookingId } = (await c.req.json()) as { bookingId: string };
     const booking = await store.getBookingById(bookingId);
     if (!booking) return c.json({ error: 'Booking not found' }, 404);
+    if (!canAccessBooking(booking, auth)) return c.json({ error: 'Forbidden' }, 403);
 
     const order = await createRazorpayOrder({
       amountPaise: booking.totalPaise,
@@ -540,7 +672,12 @@ const app = createApp();
 
 export default {
   fetch: app.fetch,
-  async scheduled(_event: ScheduledEvent, _env: AppBindings, _ctx: ExecutionContext) {
-    console.log('[Cron] Running SLA & matching reconciliation sweep');
+  async scheduled(_event: ScheduledEvent, env: AppBindings, ctx: ExecutionContext) {
+    const store = resolveStore(undefined, env?.DATABASE_URL);
+    ctx.waitUntil(
+      store.runMaintenanceSweep().then((res) => {
+        console.log('[Cron] Maintenance sweep complete:', res);
+      })
+    );
   },
 };

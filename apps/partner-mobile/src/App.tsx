@@ -11,12 +11,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from './components/AppIcon';
 import { PartnerJobMap } from './components/PartnerJobMap';
 import { designTokens, formatINR } from '@home-clean/shared';
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8787';
+const SESSION_KEY = 'hc_partner_session_v1';
 const C = designTokens.colors;
 
 const PARTNER_IMAGES = {
@@ -31,9 +33,32 @@ interface PartnerBooking {
   status: string;
   partnerPayoutPaise: number;
   tipPaise?: number;
+  ratingStars?: number;
+  scheduledSlotLabel?: string;
   estimatedDurationMin: number;
   address: { fullAddress: string; apartmentGateNote?: string; lat: number; lng: number };
   items: Array<{ serviceName: string; quantity: number }>;
+}
+
+interface PartnerProfileInfo {
+  userId: string;
+  name: string;
+  phone: string;
+  hubId: string;
+  hubName?: string;
+  kycStatus: 'pending' | 'verified' | 'rejected';
+  ratingAvg: number;
+  completedJobs: number;
+  isOnline: boolean;
+  currentLat: number;
+  currentLng: number;
+}
+
+interface ChatMessage {
+  id: string;
+  senderRole: string;
+  body: string;
+  createdAt: string;
 }
 
 export default function App() {
@@ -76,36 +101,167 @@ class PartnerErrorBoundary extends React.Component<
   }
 }
 
+interface GeoPosition {
+  coords: { latitude: number; longitude: number };
+}
+
+interface GeoProvider {
+  getCurrentPosition(
+    success: (pos: GeoPosition) => void,
+    error: () => void,
+    options?: { enableHighAccuracy?: boolean; timeout?: number }
+  ): void;
+}
+
+function getDeviceCoordinates(fallback: { lat: number; lng: number }): Promise<{ lat: number; lng: number }> {
+  return new Promise((resolve) => {
+    const nav = (globalThis as { navigator?: { geolocation?: GeoProvider } }).navigator;
+    const geo = nav?.geolocation;
+    if (!geo) {
+      resolve(fallback);
+      return;
+    }
+    geo.getCurrentPosition(
+      (pos: GeoPosition) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => resolve(fallback),
+      { enableHighAccuracy: false, timeout: 4000 }
+    );
+  });
+}
+
 function PartnerAppInner() {
   const [token, setToken] = useState<string | null>(null);
   const [phone, setPhone] = useState('9840011111');
   const [otp, setOtp] = useState('123456');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [partnerProfile, setPartnerProfile] = useState<PartnerProfileInfo | null>(null);
   const [tab, setTab] = useState<'active' | 'earnings'>('active');
   const [isOnline, setIsOnline] = useState(true);
   const [bookings, setBookings] = useState<PartnerBooking[]>([]);
   const [jobOtpInput, setJobOtpInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusIsSuccess, setStatusIsSuccess] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
 
-  async function fetchMyJobs(authToken: string) {
+  const [showChat, setShowChat] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatText, setChatText] = useState('');
+
+  async function handleLogout() {
+    setToken(null);
+    setPartnerProfile(null);
+    setBookings([]);
+    setMessages([]);
+    await AsyncStorage.removeItem(SESSION_KEY);
+  }
+
+  async function fetchPartnerState(authToken: string) {
     try {
-      const res = await fetch(`${API_BASE}/v1/bookings`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (!res.ok) return;
-      const json = (await res.json()) as { bookings?: PartnerBooking[] };
-      if (json.bookings) setBookings(json.bookings);
+      const [meRes, bkRes] = await Promise.all([
+        fetch(`${API_BASE}/v1/me`, { headers: { Authorization: `Bearer ${authToken}` } }),
+        fetch(`${API_BASE}/v1/bookings`, { headers: { Authorization: `Bearer ${authToken}` } }),
+      ]);
+
+      if (meRes.status === 401 || bkRes.status === 401) {
+        await handleLogout();
+        return;
+      }
+
+      if (meRes.ok) {
+        const meJson = (await meRes.json()) as { partnerProfile?: PartnerProfileInfo | null };
+        if (meJson.partnerProfile) {
+          setPartnerProfile(meJson.partnerProfile);
+          setIsOnline(meJson.partnerProfile.isOnline);
+        }
+      }
+
+      if (bkRes.ok) {
+        const bkJson = (await bkRes.json()) as { bookings?: PartnerBooking[] };
+        if (bkJson.bookings) setBookings(bkJson.bookings);
+      }
     } catch {
-      // Offline preview fallback
+      // network retry on next tick
     }
   }
 
+  // Restore saved session on mount
+  useEffect(() => {
+    AsyncStorage.getItem(SESSION_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as { token?: string; phone?: string };
+        if (parsed.phone) setPhone(parsed.phone);
+        if (parsed.token) {
+          setToken(parsed.token);
+          void fetchPartnerState(parsed.token);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Poll jobs & profile every 5s
   useEffect(() => {
     if (!token) return;
-    void fetchMyJobs(token);
-    const timer = setInterval(() => void fetchMyJobs(token), 5000);
+    void fetchPartnerState(token);
+    const timer = setInterval(() => void fetchPartnerState(token), 5000);
     return () => clearInterval(timer);
   }, [token]);
+
+  const activeJob = bookings.find(
+    (b) =>
+      b.status !== 'COMPLETED' &&
+      b.status !== 'RATED' &&
+      b.status !== 'CANCELLED' &&
+      b.status !== 'NO_PRO_FOUND'
+  );
+
+  // Poll customer messages when activeJob exists
+  useEffect(() => {
+    if (!token || !activeJob) {
+      setMessages([]);
+      return;
+    }
+    const fetchMsgs = () => {
+      fetch(`${API_BASE}/v1/bookings/${activeJob.id}/messages`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+        .then(async (r) => (r.ok ? r.json() : null))
+        .then((d: { messages?: ChatMessage[] } | null) => {
+          if (d?.messages) setMessages(d.messages);
+        })
+        .catch(() => {});
+    };
+    fetchMsgs();
+    const timer = setInterval(fetchMsgs, 5000);
+    return () => clearInterval(timer);
+  }, [token, activeJob?.id]);
+
+  // Periodically send location ping while ON DUTY
+  useEffect(() => {
+    if (!token || !isOnline) return;
+    const sendPing = async () => {
+      const coords = await getDeviceCoordinates({
+        lat: partnerProfile?.currentLat ?? 12.9765,
+        lng: partnerProfile?.currentLng ?? 80.2215,
+      });
+      try {
+        await fetch(`${API_BASE}/v1/partners/location`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ lat: coords.lat, lng: coords.lng, isOnline: true }),
+        });
+      } catch {
+        // ignore transient network error
+      }
+    };
+    const interval = setInterval(() => void sendPing(), 15000);
+    return () => clearInterval(interval);
+  }, [token, isOnline, partnerProfile?.currentLat, partnerProfile?.currentLng]);
 
   const completedStats = useMemo(() => {
     const done = bookings.filter((b) => b.status === 'COMPLETED' || b.status === 'RATED');
@@ -114,6 +270,8 @@ function PartnerAppInner() {
   }, [bookings]);
 
   async function handlePartnerLogin() {
+    setSigningIn(true);
+    setAuthError(null);
     try {
       await fetch(`${API_BASE}/v1/auth/send-otp`, {
         method: 'POST',
@@ -125,10 +283,18 @@ function PartnerAppInner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone, otp, role: 'partner' }),
       });
-      const json = (await res.json()) as { token?: string };
-      if (json.token) setToken(json.token);
+      const json = (await res.json()) as { token?: string; error?: string };
+      if (!res.ok || !json.token) {
+        setAuthError(json.error ?? 'Invalid partner login or OTP.');
+        return;
+      }
+      setToken(json.token);
+      await AsyncStorage.setItem(SESSION_KEY, JSON.stringify({ token: json.token, phone }));
+      await fetchPartnerState(json.token);
     } catch {
-      setToken('offline_partner_token');
+      setAuthError(`Cannot reach API at ${API_BASE}. Check connection.`);
+    } finally {
+      setSigningIn(false);
     }
   }
 
@@ -137,16 +303,25 @@ function PartnerAppInner() {
     setIsOnline(next);
     if (!token) return;
     try {
-      await fetch(`${API_BASE}/v1/partners/location`, {
+      const coords = await getDeviceCoordinates({
+        lat: partnerProfile?.currentLat ?? 12.9765,
+        lng: partnerProfile?.currentLng ?? 80.2215,
+      });
+      const res = await fetch(`${API_BASE}/v1/partners/location`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ lat: 12.9765, lng: 80.2215, isOnline: next }),
+        body: JSON.stringify({ lat: coords.lat, lng: coords.lng, isOnline: next }),
       });
+      if (res.ok) {
+        const json = (await res.json()) as { partner?: PartnerProfileInfo };
+        if (json.partner) setPartnerProfile(json.partner);
+      }
     } catch {
-      // ignore offline
+      setStatusIsSuccess(false);
+      setStatusMessage('Failed to update shift status on server');
     }
   }
 
@@ -169,42 +344,77 @@ function PartnerAppInner() {
       });
       const json = (await res.json()) as { booking?: PartnerBooking; error?: string };
       if (!res.ok) {
+        setStatusIsSuccess(false);
         setStatusMessage(json.error ?? 'Action failed');
-        await fetchMyJobs(token);
+        await fetchPartnerState(token);
         return;
       }
       if (json.booking) {
-        setBookings((prev) =>
-          prev.map((b) => (b.id === bookingId ? json.booking! : b))
-        );
+        setBookings((prev) => prev.map((b) => (b.id === bookingId ? json.booking! : b)));
       }
       setJobOtpInput('');
-      await fetchMyJobs(token);
+      await fetchPartnerState(token);
     } catch {
-      setStatusMessage('Synced offline action locally');
+      setStatusIsSuccess(false);
+      setStatusMessage('Network error — please retry action');
     } finally {
       setBusyAction(false);
+    }
+  }
+
+  async function handleSendChat() {
+    if (!token || !activeJob || !chatText.trim()) return;
+    const body = chatText.trim();
+    setChatText('');
+    try {
+      const res = await fetch(`${API_BASE}/v1/bookings/${activeJob.id}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ body }),
+      });
+      const json = (await res.json()) as { message?: ChatMessage };
+      if (json.message) setMessages((prev) => [...prev, json.message!]);
+    } catch {
+      setStatusIsSuccess(false);
+      setStatusMessage('Could not send chat message');
     }
   }
 
   async function triggerSos(bookingId?: string) {
     if (!token) return;
     try {
-      await fetch(`${API_BASE}/v1/partners/sos`, {
+      const coords = await getDeviceCoordinates({
+        lat: partnerProfile?.currentLat ?? 12.976,
+        lng: partnerProfile?.currentLng ?? 80.221,
+      });
+      const res = await fetch(`${API_BASE}/v1/partners/sos`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ bookingId, note: 'Partner pressed SOS button' }),
+        body: JSON.stringify({
+          bookingId,
+          lat: coords.lat,
+          lng: coords.lng,
+          note: 'Partner pressed SOS button',
+        }),
       });
-      setStatusMessage('SOS alert sent to Chennai Ops Command Center');
+      setStatusIsSuccess(res.ok);
+      setStatusMessage(
+        res.ok
+          ? 'SOS alert dispatched to Ops Command Center!'
+          : 'SOS request failed — call Ops Emergency helpline'
+      );
     } catch {
-      setStatusMessage('SOS queued locally');
+      setStatusIsSuccess(false);
+      setStatusMessage('Network error sending SOS — call Ops Emergency helpline');
     }
   }
 
-  // ---------------- PRO SIGN IN SCREEN (Matches Bottom-Right Mockup) ----------------
   if (!token) {
     return (
       <SafeAreaView style={styles.safeArea}>
@@ -217,11 +427,7 @@ function PartnerAppInner() {
               <Text style={styles.brand}>HOMECLEAN PARTNER</Text>
               <Text style={styles.signinHeading}>Pro Sign In</Text>
             </View>
-            <Image
-              source={PARTNER_IMAGES.signinKit}
-              style={styles.signinKitImg}
-              resizeMode="contain"
-            />
+            <Image source={PARTNER_IMAGES.signinKit} style={styles.signinKitImg} resizeMode="contain" />
           </View>
 
           <View style={styles.signinCard}>
@@ -257,13 +463,21 @@ function PartnerAppInner() {
               </View>
             </View>
 
+            {authError ? (
+              <View style={[styles.alertBox, { marginTop: 14 }]}>
+                <Ionicons name="alert-circle" size={16} color={C.danger} />
+                <Text style={styles.alertText}>{authError}</Text>
+              </View>
+            ) : null}
+
             <TouchableOpacity
-              style={styles.bigBtn}
+              style={[styles.bigBtn, signingIn && { opacity: 0.7 }]}
               onPress={() => void handlePartnerLogin()}
+              disabled={signingIn}
               activeOpacity={0.88}
             >
               <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
-              <Text style={styles.bigBtnText}>Start Shift</Text>
+              <Text style={styles.bigBtnText}>{signingIn ? 'Signing In...' : 'Start Shift'}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -271,32 +485,48 @@ function PartnerAppInner() {
     );
   }
 
-  const activeJob = bookings.find(
-    (b) => b.status !== 'COMPLETED' && b.status !== 'RATED' && b.status !== 'CANCELLED'
-  );
+  const hubLabel = (partnerProfile?.hubName ?? partnerProfile?.hubId ?? 'MICRO HUB').toUpperCase();
   const activeTabLabel = activeJob?.status === 'EN_ROUTE' ? 'En Route' : 'Active Job';
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Top Header */}
         <View style={styles.topRow}>
-          <View>
-            <Text style={styles.brand}>VELACHERY HUB</Text>
+          <View style={{ flex: 1, paddingRight: 8 }}>
+            <Text style={styles.brand}>{hubLabel}</Text>
             <Text style={styles.heading}>{isOnline ? 'Online & Ready' : 'Offline'}</Text>
+            {partnerProfile ? (
+              <Text style={styles.proMeta}>
+                {partnerProfile.name} • ★ {partnerProfile.ratingAvg.toFixed(1)} • KYC{' '}
+                {partnerProfile.kycStatus}
+              </Text>
+            ) : null}
           </View>
-          <TouchableOpacity
-            style={[styles.shiftPill, isOnline ? styles.shiftOnline : styles.shiftOffline]}
-            onPress={() => void toggleShift()}
-            activeOpacity={0.85}
-          >
-            <View style={styles.dutyDot} />
-            <Text style={styles.shiftPillText}>{isOnline ? 'ON DUTY' : 'GO ONLINE'}</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TouchableOpacity
+              style={[styles.shiftPill, isOnline ? styles.shiftOnline : styles.shiftOffline]}
+              onPress={() => void toggleShift()}
+              activeOpacity={0.85}
+            >
+              <View style={styles.dutyDot} />
+              <Text style={styles.shiftPillText}>{isOnline ? 'ON DUTY' : 'GO ONLINE'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.logoutIconBtn} onPress={() => void handleLogout()}>
+              <Ionicons name="log-out-outline" size={16} color={C.danger} />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Segmented Tab Switch */}
+        {partnerProfile && partnerProfile.kycStatus !== 'verified' ? (
+          <View style={styles.kycWarnBox}>
+            <Ionicons name="shield-half" size={16} color="#B45309" />
+            <Text style={styles.kycWarnText}>
+              KYC Status: {partnerProfile.kycStatus.toUpperCase()} — Ops approval required before receiving instant jobs.
+            </Text>
+          </View>
+        ) : null}
+
         <View style={styles.tabRow}>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'active' && styles.tabBtnActive]}
@@ -318,11 +548,16 @@ function PartnerAppInner() {
           </TouchableOpacity>
         </View>
 
-        {/* Status / Error Alert Banner */}
         {statusMessage ? (
-          <View style={styles.alertBox}>
-            <Ionicons name="alert-circle" size={16} color={C.danger} />
-            <Text style={styles.alertText}>{statusMessage}</Text>
+          <View style={[styles.alertBox, statusIsSuccess && styles.successBox]}>
+            <Ionicons
+              name={statusIsSuccess ? 'checkmark-circle' : 'alert-circle'}
+              size={16}
+              color={statusIsSuccess ? C.success : C.danger}
+            />
+            <Text style={[styles.alertText, statusIsSuccess && { color: '#065F46' }]}>
+              {statusMessage}
+            </Text>
           </View>
         ) : null}
 
@@ -351,10 +586,7 @@ function PartnerAppInner() {
                 </View>
               ) : null}
 
-              <PartnerJobMap
-                address={activeJob.address}
-                customerName={activeJob.customerName}
-              />
+              <PartnerJobMap address={activeJob.address} customerName={activeJob.customerName} />
 
               <View style={styles.taskList}>
                 {activeJob.items.map((item, idx) => (
@@ -366,6 +598,49 @@ function PartnerAppInner() {
                   </View>
                 ))}
               </View>
+
+              {/* Customer Chat Toggle & Drawer */}
+              <TouchableOpacity
+                style={styles.chatToggleBtn}
+                onPress={() => setShowChat((p) => !p)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="chatbubble-ellipses-outline" size={16} color={C.brandPrimary} />
+                <Text style={styles.chatToggleText}>
+                  {showChat ? 'Hide Customer Chat' : `Chat with Customer (${messages.length})`}
+                </Text>
+              </TouchableOpacity>
+
+              {showChat ? (
+                <View style={styles.chatBox}>
+                  {messages.length === 0 ? (
+                    <Text style={styles.chatEmpty}>No messages yet from {activeJob.customerName}.</Text>
+                  ) : (
+                    messages.map((m) => (
+                      <View
+                        key={m.id}
+                        style={[
+                          styles.chatBubble,
+                          m.senderRole === 'partner' ? styles.chatMine : styles.chatTheirs,
+                        ]}
+                      >
+                        <Text style={styles.chatBody}>{m.body}</Text>
+                      </View>
+                    ))
+                  )}
+                  <View style={styles.chatInputRow}>
+                    <TextInput
+                      style={styles.chatInput}
+                      value={chatText}
+                      onChangeText={setChatText}
+                      placeholder="Reply to customer..."
+                    />
+                    <TouchableOpacity style={styles.chatSendBtn} onPress={() => void handleSendChat()}>
+                      <Ionicons name="send" size={15} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : null}
 
               {activeJob.status === 'ASSIGNED' && (
                 <View style={{ gap: 10 }}>
@@ -450,14 +725,10 @@ function PartnerAppInner() {
             </View>
           ) : (
             <View style={styles.emptyCard}>
-              <Image
-                source={PARTNER_IMAGES.noJobs}
-                style={styles.emptyJobsImg}
-                resizeMode="contain"
-              />
+              <Image source={PARTNER_IMAGES.noJobs} style={styles.emptyJobsImg} resizeMode="contain" />
               <Text style={styles.customerName}>No active jobs right now</Text>
               <Text style={styles.emptySubText}>
-                Stay online at your Velachery Hub to receive instant 15-minute dispatches.
+                Stay online at {partnerProfile?.hubName ?? 'your hub'} to receive instant 15-minute dispatches.
               </Text>
             </View>
           )
@@ -491,12 +762,16 @@ function PartnerAppInner() {
                     {formatINR(job.partnerPayoutPaise + (job.tipPaise ?? 0))}
                   </Text>
                 </View>
+                <Text style={{ fontSize: 12, color: C.textSecondary, marginTop: 4 }}>
+                  {job.items.map((i) => `${i.serviceName} ×${i.quantity}`).join(', ')}
+                  {(job.tipPaise ?? 0) > 0 ? ` • +${formatINR(job.tipPaise ?? 0)} tip` : ''}
+                  {typeof job.ratingStars === 'number' ? ` • ★ ${job.ratingStars}/5` : ''}
+                </Text>
               </View>
             ))}
           </View>
         )}
 
-        {/* SOS Emergency Support */}
         <TouchableOpacity
           style={styles.sosBtn}
           onPress={() => void triggerSos(activeJob?.id)}
@@ -523,7 +798,6 @@ const styles = StyleSheet.create({
   reloadBtn: { backgroundColor: C.brandPrimary, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 },
   reloadBtnText: { color: '#FFFFFF', fontWeight: '700' },
 
-  // Pro Sign In
   signinShell: { flex: 1, justifyContent: 'center', padding: 20, position: 'relative' },
   signinAccentBlob: {
     position: 'absolute',
@@ -535,12 +809,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#E0F2FE',
     opacity: 0.7,
   },
-  signinHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-  },
+  signinHeader: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: 16 },
   signinHeading: { fontSize: 28, fontWeight: '800', color: C.textPrimary, marginTop: 4 },
   signinKitImg: { width: 112, height: 112 },
   signinCard: {
@@ -568,6 +837,7 @@ const styles = StyleSheet.create({
   scroll: { padding: 16, paddingBottom: 40 },
   brand: { fontSize: 12, fontWeight: '800', color: C.brandPrimary, letterSpacing: 0.5 },
   heading: { fontSize: 24, fontWeight: '800', color: C.textPrimary, marginTop: 2 },
+  proMeta: { fontSize: 11, color: C.textSecondary, fontWeight: '600', marginTop: 2 },
   topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   shiftPill: {
     flexDirection: 'row',
@@ -581,6 +851,24 @@ const styles = StyleSheet.create({
   shiftOffline: { backgroundColor: C.textMuted },
   dutyDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
   shiftPillText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
+  logoutIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kycWarnBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 12,
+    padding: 10,
+  },
+  kycWarnText: { fontSize: 12, fontWeight: '700', color: '#92400E', flex: 1 },
 
   tabRow: {
     flexDirection: 'row',
@@ -591,12 +879,7 @@ const styles = StyleSheet.create({
     borderColor: C.border,
     marginTop: 14,
   },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 9,
-    alignItems: 'center',
-  },
+  tabBtn: { flex: 1, paddingVertical: 10, borderRadius: 9, alignItems: 'center' },
   tabBtnActive: { backgroundColor: C.brandPrimary },
   tabText: { fontWeight: '700', color: C.textSecondary, fontSize: 13 },
   tabTextActive: { color: '#FFFFFF' },
@@ -612,6 +895,7 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 12,
   },
+  successBox: { backgroundColor: '#D1FAE5', borderColor: '#A7F3D0' },
   alertText: { color: C.danger, fontWeight: '700', fontSize: 12, flex: 1 },
 
   card: {
@@ -633,11 +917,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 8,
   },
-  statusBadge: {
-    color: C.brandPrimary,
-    fontWeight: '800',
-    fontSize: 11,
-  },
+  statusBadge: { color: C.brandPrimary, fontWeight: '800', fontSize: 11 },
   payoutText: { fontSize: 16, fontWeight: '800', color: '#16A34A' },
   customerName: { fontSize: 20, fontWeight: '800', color: C.textPrimary, marginTop: 10 },
   addressRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 4 },
@@ -651,15 +931,53 @@ const styles = StyleSheet.create({
     padding: 10,
     borderRadius: 10,
   },
-  gateNote: {
-    color: '#B45309',
-    fontSize: 12,
-    fontWeight: '700',
-    flex: 1,
-  },
-  taskList: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderColor: C.border, marginBottom: 14 },
+  gateNote: { color: '#B45309', fontSize: 12, fontWeight: '700', flex: 1 },
+  taskList: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderColor: C.border, marginBottom: 10 },
   taskItemRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
   taskRow: { fontSize: 14, fontWeight: '700', color: C.textPrimary },
+
+  chatToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: C.brandPrimarySoft,
+    borderRadius: 10,
+    paddingVertical: 9,
+  },
+  chatToggleText: { fontSize: 12, fontWeight: '700', color: C.brandPrimary },
+  chatBox: {
+    marginTop: 10,
+    backgroundColor: C.bgSurface,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 12,
+    padding: 10,
+  },
+  chatEmpty: { fontSize: 12, color: C.textMuted, marginBottom: 8 },
+  chatBubble: { padding: 8, borderRadius: 10, marginBottom: 6, maxWidth: '82%' },
+  chatMine: { alignSelf: 'flex-end', backgroundColor: C.brandPrimarySoft },
+  chatTheirs: { alignSelf: 'flex-start', backgroundColor: C.bgCanvas, borderWidth: 1, borderColor: C.border },
+  chatBody: { fontSize: 12, color: C.textPrimary },
+  chatInputRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
+  chatInput: {
+    flex: 1,
+    backgroundColor: C.bgCanvas,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    fontSize: 12,
+  },
+  chatSendBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: C.brandPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 
   label: { fontSize: 11, fontWeight: '700', color: C.textSecondary, letterSpacing: 0.4 },
   input: {

@@ -24,6 +24,7 @@ interface BookingProgressScreenProps {
   liveEtaMin: number | null;
   messages: ChatMessage[];
   chatText: string;
+  sosFeedback?: string | null;
   onChangeChatText: (t: string) => void;
   onSendMessage: () => void;
   onTriggerSos: () => void;
@@ -43,6 +44,7 @@ export function BookingProgressScreen({
   liveEtaMin,
   messages,
   chatText,
+  sosFeedback,
   onChangeChatText,
   onSendMessage,
   onTriggerSos,
@@ -58,12 +60,26 @@ export function BookingProgressScreen({
   const [showChat, setShowChat] = useState(false);
 
   const rawOtp = booking.status === 'IN_PROGRESS' ? booking.endOtp : booking.startOtp;
-  const otpToDisplay = String(rawOtp ?? '1234');
-  const otpDigits = otpToDisplay.padEnd(4, '0').slice(0, 4).split('');
+  const otpToDisplay = String(rawOtp ?? '----');
+  const otpDigits = otpToDisplay.padEnd(4, '-').slice(0, 4).split('');
+
+  const partnerAssigned = Boolean(booking.partnerName);
+  const ratingText =
+    typeof booking.partnerRatingAvg === 'number'
+      ? `${booking.partnerRatingAvg.toFixed(1)} (${booking.partnerCompletedJobs ?? 0} jobs)`
+      : partnerAssigned
+        ? 'Verified Pro'
+        : 'Assigning Pro...';
+
+  const canCallPartner = Boolean(booking.partnerPhone);
+  const isTerminal =
+    booking.status === 'COMPLETED' ||
+    booking.status === 'RATED' ||
+    booking.status === 'CANCELLED' ||
+    booking.status === 'NO_PRO_FOUND';
 
   return (
     <View style={styles.root}>
-      {/* Top Bar */}
       <View style={styles.topBar}>
         <TouchableOpacity onPress={onBack} style={styles.backBtn} activeOpacity={0.7}>
           <Ionicons name="arrow-back" size={22} color={C.textPrimary} />
@@ -76,29 +92,38 @@ export function BookingProgressScreen({
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* Live Map */}
+        {sosFeedback ? (
+          <View style={styles.sosBanner}>
+            <Ionicons name="shield-checkmark" size={16} color={C.danger} />
+            <Text style={styles.sosBannerText}>{sosFeedback}</Text>
+          </View>
+        ) : null}
+
         <LiveMapTracker
           currentAddress={booking.address ?? currentAddress}
           proCoords={proCoords}
           partnerName={booking.partnerName}
-          etaMinutes={liveEtaMin ?? booking.etaMinutes ?? 4}
+          etaMinutes={liveEtaMin ?? booking.etaMinutes ?? 8}
         />
 
-        {/* Pro Card */}
+        {/* Assigned Pro Card */}
         <View style={styles.proCard}>
           <Image source={APP_IMAGES.proLakshmi} style={styles.proAvatar} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.proName}>{booking.partnerName ?? 'Lakshmi Devi'}</Text>
+            <Text style={styles.proName}>{booking.partnerName ?? 'Matching Nearest Pro...'}</Text>
             <View style={styles.ratingRow}>
               <Ionicons name="star" size={14} color={C.instantAccent} />
-              <Text style={styles.ratingText}>4.8 (2,340 jobs)</Text>
+              <Text style={styles.ratingText}>{ratingText}</Text>
               <Text style={styles.statusPill}>{booking.status}</Text>
             </View>
           </View>
 
           <TouchableOpacity
-            style={styles.actionCircle}
-            onPress={() => void Linking.openURL('tel:+919840011111')}
+            style={[styles.actionCircle, !canCallPartner && { opacity: 0.4 }]}
+            disabled={!canCallPartner}
+            onPress={() => {
+              if (booking.partnerPhone) void Linking.openURL(`tel:+91${booking.partnerPhone}`);
+            }}
             activeOpacity={0.8}
           >
             <Ionicons name="call" size={18} color={C.brandPrimary} />
@@ -113,18 +138,33 @@ export function BookingProgressScreen({
           </TouchableOpacity>
         </View>
 
-        {/* OTP Verification Card (or Rate & Tip when COMPLETED) */}
-        {booking.status === 'COMPLETED' ? (
+        {/* OTP / Rate / Rated / Cancelled Cards */}
+        {booking.status === 'RATED' ? (
+          <View style={styles.otpCard}>
+            <Ionicons name="checkmark-circle" size={32} color={C.success} />
+            <Text style={[styles.otpHeading, { marginTop: 8, marginBottom: 4, color: C.textPrimary }]}>
+              Rated ★ {booking.ratingStars ?? stars}/5
+            </Text>
+            <Text style={styles.otpSub}>
+              Thank you for reviewing {booking.partnerName ?? 'your Pro'}!
+              {(booking.tipPaise ?? 0) > 0 ? ` Tip sent: ${formatINR(booking.tipPaise ?? 0)}` : ''}
+            </Text>
+          </View>
+        ) : booking.status === 'CANCELLED' || booking.status === 'NO_PRO_FOUND' ? (
+          <View style={styles.otpCard}>
+            <Ionicons name="close-circle" size={30} color={C.danger} />
+            <Text style={[styles.otpHeading, { marginTop: 8, marginBottom: 4, color: C.danger }]}>
+              {booking.status === 'CANCELLED' ? 'Booking Cancelled' : 'No Available Pro Found'}
+            </Text>
+            <Text style={styles.otpSub}>Please place a new request anytime.</Text>
+          </View>
+        ) : booking.status === 'COMPLETED' ? (
           <View style={styles.otpCard}>
             <Text style={styles.otpHeading}>Service Completed! Rate {booking.partnerName ?? 'Pro'}</Text>
             <View style={styles.starsRow}>
               {[1, 2, 3, 4, 5].map((s) => (
                 <TouchableOpacity key={s} onPress={() => onChangeStars(s)}>
-                  <Ionicons
-                    name={s <= stars ? 'star' : 'star-outline'}
-                    size={30}
-                    color={C.instantAccent}
-                  />
+                  <Ionicons name={s <= stars ? 'star' : 'star-outline'} size={30} color={C.instantAccent} />
                 </TouchableOpacity>
               ))}
             </View>
@@ -143,7 +183,7 @@ export function BookingProgressScreen({
               ))}
             </View>
             <TouchableOpacity style={styles.submitRateBtn} onPress={onSubmitRating}>
-              <Text style={styles.submitRateText}>Submit Rating & Finish</Text>
+              <Text style={styles.submitRateText}>Submit Rating & Save Favorite Pro</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -178,10 +218,7 @@ export function BookingProgressScreen({
               messages.map((m) => (
                 <View
                   key={m.id}
-                  style={[
-                    styles.chatBubble,
-                    m.senderRole === 'customer' ? styles.chatMine : styles.chatTheirs,
-                  ]}
+                  style={[styles.chatBubble, m.senderRole === 'customer' ? styles.chatMine : styles.chatTheirs]}
                 >
                   <Text style={styles.chatBody}>{m.body}</Text>
                 </View>
@@ -202,31 +239,24 @@ export function BookingProgressScreen({
         ) : null}
 
         {/* Booking Details Expandable Row */}
-        <TouchableOpacity
-          style={styles.detailsRow}
-          onPress={() => setShowDetails((p) => !p)}
-          activeOpacity={0.8}
-        >
+        <TouchableOpacity style={styles.detailsRow} onPress={() => setShowDetails((p) => !p)} activeOpacity={0.8}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Ionicons name="receipt-outline" size={20} color={C.brandPrimary} />
             <Text style={styles.detailsTitle}>Booking Details</Text>
           </View>
-          <Ionicons
-            name={showDetails ? 'chevron-down' : 'chevron-forward'}
-            size={18}
-            color={C.textMuted}
-          />
+          <Ionicons name={showDetails ? 'chevron-down' : 'chevron-forward'} size={18} color={C.textMuted} />
         </TouchableOpacity>
 
         {showDetails ? (
           <View style={styles.detailsBody}>
             <Text style={styles.detailLine}>Booking ID: {booking.id}</Text>
-            <Text style={styles.detailLine}>Mode: {(booking.mode ?? 'scheduled').toUpperCase()}</Text>
-            <Text style={styles.detailLine}>Total Paid: {formatINR(booking.totalPaise ?? 0)}</Text>
             <Text style={styles.detailLine}>
-              Address: {(booking.address ?? currentAddress).fullAddress}
+              Mode: {(booking.mode ?? 'scheduled').toUpperCase()}
+              {booking.scheduledSlotLabel ? ` • ${booking.scheduledSlotLabel}` : ''}
             </Text>
-            {booking.status !== 'COMPLETED' && booking.status !== 'CANCELLED' ? (
+            <Text style={styles.detailLine}>Total: {formatINR(booking.totalPaise ?? 0)}</Text>
+            <Text style={styles.detailLine}>Address: {(booking.address ?? currentAddress).fullAddress}</Text>
+            {!isTerminal && booking.status !== 'IN_PROGRESS' ? (
               <TouchableOpacity style={styles.cancelBtn} onPress={onCancelBooking}>
                 <Text style={styles.cancelBtnText}>Cancel Booking</Text>
               </TouchableOpacity>
@@ -262,6 +292,16 @@ const styles = StyleSheet.create({
   },
   sosText: { fontSize: 11, fontWeight: '800', color: C.danger },
   scrollContent: { padding: 16, paddingBottom: 40 },
+  sosBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: C.dangerSoft,
+    padding: 10,
+    borderRadius: 12,
+    marginBottom: 8,
+  },
+  sosBannerText: { fontSize: 12, fontWeight: '700', color: C.danger, flex: 1 },
   proCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -275,7 +315,7 @@ const styles = StyleSheet.create({
   },
   proAvatar: { width: 52, height: 52, borderRadius: 26, backgroundColor: C.bgSurface },
   proName: { fontSize: 16, fontWeight: '800', color: C.textPrimary },
-  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
+  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3, flexWrap: 'wrap' },
   ratingText: { fontSize: 12, fontWeight: '600', color: C.textSecondary },
   statusPill: {
     fontSize: 10,
@@ -335,7 +375,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.brandPrimary,
     borderRadius: 10,
     paddingVertical: 12,
-    paddingHorizontal: 24,
+    paddingHorizontal: 20,
   },
   submitRateText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
   chatBox: {

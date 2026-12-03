@@ -80,3 +80,63 @@ export function rankDispatchCandidates(params: {
 
   return scored.sort((a, b) => b.score - a.score);
 }
+
+const IN_FIELD_STATUSES = new Set(['EN_ROUTE', 'ARRIVED', 'IN_PROGRESS']);
+const WINDOW_MS = 90 * 60_000;
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+export function findBusyPartnerIds(params: {
+  bookings: Array<{
+    id: string;
+    partnerId?: string | null;
+    mode: string;
+    status: string;
+    scheduledStart: Date | string;
+  }>;
+  targetStartMs: number;
+  excludeBookingId?: string;
+}): Set<string> {
+  const busy = new Set<string>();
+  for (const b of params.bookings) {
+    if (!b.partnerId || b.id === params.excludeBookingId) continue;
+    if (IN_FIELD_STATUSES.has(b.status)) {
+      busy.add(b.partnerId);
+      continue;
+    }
+    if (b.status === 'ASSIGNED') {
+      if (b.mode === 'instant') {
+        busy.add(b.partnerId);
+        continue;
+      }
+      const startMs =
+        b.scheduledStart instanceof Date ? b.scheduledStart.getTime() : new Date(b.scheduledStart).getTime();
+      if (Number.isFinite(startMs) && Math.abs(startMs - params.targetStartMs) <= WINDOW_MS) {
+        busy.add(b.partnerId);
+      }
+    }
+  }
+  return busy;
+}
+
+export function computeNextSubscriptionRun(
+  cadence: 'daily' | 'alternate_days' | 'weekly',
+  repeatDays: string[],
+  fromDate: Date = new Date()
+): Date {
+  if (cadence === 'daily') {
+    return new Date(fromDate.getTime() + 86_400_000);
+  }
+  if (cadence === 'alternate_days') {
+    return new Date(fromDate.getTime() + 2 * 86_400_000);
+  }
+  if (repeatDays.length > 0) {
+    for (let offset = 1; offset <= 7; offset++) {
+      const candidate = new Date(fromDate.getTime() + offset * 86_400_000);
+      const dayLabel = DAY_SHORT[candidate.getDay()];
+      if (dayLabel && repeatDays.includes(dayLabel)) {
+        return candidate;
+      }
+    }
+  }
+  return new Date(fromDate.getTime() + 7 * 86_400_000);
+}
