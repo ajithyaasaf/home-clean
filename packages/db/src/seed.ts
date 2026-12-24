@@ -5,9 +5,9 @@ export const SEED_ZONES = [
   {
     id: 'zone_chn_velachery',
     city: 'Chennai',
-    name: 'Velachery & Taramani',
-    centerLat: 12.9756,
-    centerLng: 80.2207,
+    name: 'Choolaimedu',
+    centerLat: 13.063,
+    centerLng: 80.2248,
     radiusKm: 4.5,
     isInstantEnabled: true,
     surgeMultiplier: 1.0,
@@ -38,7 +38,7 @@ export const SEED_ZONES = [
 ];
 
 export const SEED_HUBS = [
-  { id: 'hub_velachery_1', zoneId: 'zone_chn_velachery', name: 'Velachery Bypass Hub', lat: 12.9784, lng: 80.2195 },
+  { id: 'hub_velachery_1', zoneId: 'zone_chn_velachery', name: 'Choolaimedu High Rd Hub', lat: 13.0635, lng: 80.2252 },
   { id: 'hub_annanagar_1', zoneId: 'zone_chn_annanagar', name: 'Anna Nagar Tower Hub', lat: 13.0865, lng: 80.2112 },
   { id: 'hub_cbe_1', zoneId: 'zone_cbe_rspuram', name: 'RS Puram DB Road Hub', lat: 11.0102, lng: 76.9511 },
 ];
@@ -168,11 +168,11 @@ async function runSeed() {
       id: 'addr_demo_1',
       userId: 'usr_cust_1',
       label: 'Home',
-      fullAddress: 'Flat 3B, Ceebros Park, Velachery Main Rd, Chennai',
-      landmark: 'Near Phoenix MarketCity',
+      fullAddress: 'Flat 3B, Choolaimedu High Rd, Chennai',
+      landmark: 'Near Nelson Manickam Rd',
       apartmentGateNote: 'Use Gate 2, tell security HomeClean',
-      lat: 12.976,
-      lng: 80.221,
+      lat: 13.063,
+      lng: 80.2248,
     })
     .onConflictDoNothing();
 
@@ -187,7 +187,7 @@ async function runSeed() {
   }
 
   const demoPartners = [
-    { id: 'usr_pro_1', phone: '9840011111', name: 'Lakshmi Devi', role: 'partner', hubId: 'hub_velachery_1', lat: 12.9762, lng: 80.2214 },
+    { id: 'usr_pro_1', phone: '9840011111', name: 'Lakshmi Devi', role: 'partner', hubId: 'hub_velachery_1', lat: 13.0632, lng: 80.225 },
     { id: 'usr_pro_2', phone: '9840022222', name: 'Kavitha M', role: 'partner', hubId: 'hub_annanagar_1', lat: 13.0858, lng: 80.2108 },
     { id: 'usr_pro_3', phone: '9840033333', name: 'Selvi R', role: 'partner', hubId: 'hub_cbe_1', lat: 11.0094, lng: 76.9508 },
   ];
