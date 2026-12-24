@@ -6,17 +6,16 @@ import * as schema from './schema.ts';
 export * from './schema.ts';
 export { and, desc, eq, inArray };
 
-// In Node.js environments, resolve Neon via 8.8.8.8 / 1.1.1.1 with fallback IPs and
-// single transient retry on ECONNRESET/timeout so ISP DNS/idle socket drops never fail requests.
+// In Node.js environments, resolve Neon hostnames via 8.8.8.8 / 1.1.1.1 with fallback to
+// OS DNS and a single transient retry on ECONNRESET/timeout (supports any Neon AWS region).
 if (typeof process !== 'undefined' && process.versions?.node) {
   try {
     const https = await import('node:https');
-    const dns = await import('node:dns/promises');
+    const dnsPromises = await import('node:dns/promises');
+    const dnsCallback = await import('node:dns');
 
-    const resolver = new dns.Resolver();
+    const resolver = new dnsPromises.Resolver();
     resolver.setServers(['8.8.8.8', '1.1.1.1']);
-
-    const fallbackNeonIps = ['3.14.138.241', '77.112.129.102', '3.142.41.151'];
     const dnsCache = new Map<string, { ips: string[]; exp: number }>();
 
     async function resolveHost(hostname: string): Promise<string[]> {
@@ -29,28 +28,34 @@ if (typeof process !== 'undefined' && process.versions?.node) {
           dnsCache.set(hostname, { ips: addrs, exp: now + 300_000 });
           return addrs;
         }
-      } catch (err) {
+      } catch {
         if (cached?.ips.length) return cached.ips;
-        if (hostname.includes('neon.tech')) return fallbackNeonIps;
-        throw err;
       }
-      return cached?.ips ?? fallbackNeonIps;
+      const fallback = await new Promise<string>((resolve, reject) => {
+        dnsCallback.lookup(hostname, { family: 4 }, (err, addr) => {
+          if (err || !addr) reject(err ?? new Error(`DNS lookup failed for ${hostname}`));
+          else resolve(addr);
+        });
+      });
+      dnsCache.set(hostname, { ips: [fallback], exp: now + 60_000 });
+      return [fallback];
     }
 
     const agent = new https.Agent({
       keepAlive: false,
       maxSockets: 25,
-      lookup: async (hostname, options, callback) => {
-        try {
-          const addrs = await resolveHost(hostname);
-          if (options && options.all) {
-            (callback as any)(null, addrs.map((a) => ({ address: a, family: 4 })));
-          } else {
-            (callback as any)(null, addrs[0]!, 4);
-          }
-        } catch (err) {
-          (callback as any)(err as Error, '', 4);
-        }
+      lookup: (hostname, options, callback) => {
+        resolveHost(hostname)
+          .then((addrs) => {
+            if (options && (options as { all?: boolean }).all) {
+              (callback as Function)(null, addrs.map((a) => ({ address: a, family: 4 })));
+            } else {
+              (callback as Function)(null, addrs[0]!, 4);
+            }
+          })
+          .catch((err) => {
+            (callback as Function)(err as Error, '', 4);
+          });
       },
     });
 

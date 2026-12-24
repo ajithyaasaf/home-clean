@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AppState,
   Image,
   Platform,
   SafeAreaView,
@@ -148,6 +149,14 @@ function PartnerAppInner() {
   const [showChat, setShowChat] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
 
   async function handleLogout() {
     setToken(null);
@@ -201,13 +210,13 @@ function PartnerAppInner() {
       .catch(() => {});
   }, []);
 
-  // Poll jobs & profile every 5s
+  // Poll jobs & profile ONLY while app is foregrounded (allows serverless DB to sleep when idle)
   useEffect(() => {
-    if (!token) return;
+    if (!token || !isAppActive) return;
     void fetchPartnerState(token);
-    const timer = setInterval(() => void fetchPartnerState(token), 5000);
+    const timer = setInterval(() => void fetchPartnerState(token), 12000);
     return () => clearInterval(timer);
-  }, [token]);
+  }, [token, isAppActive]);
 
   const activeJob = bookings.find(
     (b) =>
@@ -217,10 +226,10 @@ function PartnerAppInner() {
       b.status !== 'NO_PRO_FOUND'
   );
 
-  // Poll customer messages when activeJob exists
+  // Poll customer messages only while app is active & job exists (faster when chat drawer is open)
   useEffect(() => {
-    if (!token || !activeJob) {
-      setMessages([]);
+    if (!token || !activeJob || !isAppActive) {
+      if (!activeJob) setMessages([]);
       return;
     }
     const fetchMsgs = () => {
@@ -234,13 +243,14 @@ function PartnerAppInner() {
         .catch(() => {});
     };
     fetchMsgs();
-    const timer = setInterval(fetchMsgs, 5000);
+    const intervalMs = showChat ? 8000 : 25000;
+    const timer = setInterval(fetchMsgs, intervalMs);
     return () => clearInterval(timer);
-  }, [token, activeJob?.id]);
+  }, [token, activeJob?.id, isAppActive, showChat]);
 
-  // Periodically send location ping while ON DUTY
+  // Periodically send location ping only while foregrounded & ON DUTY
   useEffect(() => {
-    if (!token || !isOnline) return;
+    if (!token || !isOnline || !isAppActive) return;
     const sendPing = async () => {
       const coords = await getDeviceCoordinates({
         lat: partnerProfile?.currentLat ?? 12.9765,
@@ -259,9 +269,10 @@ function PartnerAppInner() {
         // ignore transient network error
       }
     };
-    const interval = setInterval(() => void sendPing(), 15000);
+    const pingMs = activeJob?.status === 'EN_ROUTE' ? 20000 : 60000;
+    const interval = setInterval(() => void sendPing(), pingMs);
     return () => clearInterval(interval);
-  }, [token, isOnline, partnerProfile?.currentLat, partnerProfile?.currentLng]);
+  }, [token, isOnline, isAppActive, activeJob?.status, partnerProfile?.currentLat, partnerProfile?.currentLng]);
 
   const completedStats = useMemo(() => {
     const done = bookings.filter((b) => b.status === 'COMPLETED' || b.status === 'RATED');

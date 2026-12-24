@@ -147,7 +147,7 @@ export default function AdminDashboardPage() {
   const [activeTab, setActiveTab] = useState<TabKey>('dispatch');
   const [apiError, setApiError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const [bookingSearch, setBookingSearch] = useState('');
@@ -225,7 +225,10 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     if (!token || !autoRefresh) return;
-    const timer = setInterval(() => void refreshOverview(true), 10000);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshOverview(true);
+    }, 30000);
     return () => clearInterval(timer);
   }, [token, autoRefresh, apiBase]);
 
@@ -538,7 +541,7 @@ export default function AdminDashboardPage() {
                   : 'border-[#E2E8F0] bg-white text-[#64748B]'
               }`}
             >
-              {autoRefresh ? 'Auto-Sync: 10s' : 'Auto-Sync: Paused'}
+              {autoRefresh ? 'Auto-Sync: 30s' : 'Auto-Sync: Manual'}
             </button>
             <button
               onClick={() => void handleRunSweep()}

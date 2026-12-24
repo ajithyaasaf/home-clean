@@ -7,6 +7,6 @@ compatibility_flags = ["nodejs_compat"]
 OTP_PROVIDER = "mock"
 MOCK_OTP_CODE = "123456"
 
-# Periodic cron to catch stuck PAYMENT_PENDING or MATCHING timeouts
-[triggers]
-crons = ["*/2 * * * *"]
+# Note: Frequent cron triggers are disabled so serverless Postgres (Neon free tier)
+# can auto-suspend after 5 min of inactivity instead of staying awake 24/7.
+# Trigger reconciliation manually from Admin Ops ("Run SLA Sweep") or enable a low-frequency schedule (e.g. "0 3 * * *") in production.

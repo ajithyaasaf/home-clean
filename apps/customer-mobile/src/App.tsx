@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AppState,
   Platform,
   SafeAreaView,
   StatusBar as RNStatusBar,
@@ -237,6 +238,14 @@ function AppInner() {
   const [tipRupees, setTipRupees] = useState(20);
   const [busy, setBusy] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
 
   const currentAddress = addresses.find((a) => a.id === selectedAddressId) ?? addresses[0]!;
 
@@ -338,8 +347,11 @@ function AppInner() {
     }
   }
 
+  const TERMINAL_BOOKING = new Set(['COMPLETED', 'RATED', 'CANCELLED', 'NO_PRO_FOUND']);
+
   useEffect(() => {
-    if (!activeBooking || !token) return;
+    if (!activeBooking || !token || subScreen !== 'tracking' || !isAppActive) return;
+    const isTerminal = TERMINAL_BOOKING.has(activeBooking.status);
     const poll = () => {
       fetch(`${API_BASE}/v1/bookings/${activeBooking.id}/live`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -371,9 +383,10 @@ function AppInner() {
         .catch(() => {});
     };
     poll();
-    const timer = setInterval(poll, 6000);
+    if (isTerminal) return;
+    const timer = setInterval(poll, 12000);
     return () => clearInterval(timer);
-  }, [activeBooking?.id, token]);
+  }, [activeBooking?.id, activeBooking?.status, token, subScreen, isAppActive]);
 
   async function refreshBookings(authToken: string) {
     try {

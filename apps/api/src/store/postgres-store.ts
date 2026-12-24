@@ -325,12 +325,23 @@ export class PostgresPlatformStore implements PlatformStore {
 
   private async hydrateBookings(rows: Array<typeof bookings.$inferSelect>): Promise<BookingRecord[]> {
     if (rows.length === 0) return [];
+    const bookingIds = Array.from(new Set(rows.map((r) => r.id)));
+    const userIds = Array.from(
+      new Set(rows.flatMap((r) => (r.partnerId ? [r.customerId, r.partnerId] : [r.customerId])))
+    );
+    const addressIds = Array.from(new Set(rows.map((r) => r.addressId)));
+    const partnerIds = Array.from(
+      new Set(rows.map((r) => r.partnerId).filter((id): id is string => Boolean(id)))
+    );
+
     const [allItems, allUsers, allAddrs, allReviews, allPartners] = await Promise.all([
-      this.db.select().from(bookingItems),
-      this.db.select().from(users),
-      this.db.select().from(addresses),
-      this.db.select().from(reviews),
-      this.db.select().from(partnerProfiles),
+      this.db.select().from(bookingItems).where(inArray(bookingItems.bookingId, bookingIds)),
+      this.db.select().from(users).where(inArray(users.id, userIds)),
+      this.db.select().from(addresses).where(inArray(addresses.id, addressIds)),
+      this.db.select().from(reviews).where(inArray(reviews.bookingId, bookingIds)),
+      partnerIds.length > 0
+        ? this.db.select().from(partnerProfiles).where(inArray(partnerProfiles.userId, partnerIds))
+        : Promise.resolve([]),
     ]);
     const userMap = new Map(allUsers.map((u) => [u.id, u]));
     const addrMap = new Map(allAddrs.map((a) => [a.id, a]));
